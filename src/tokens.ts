@@ -64,7 +64,7 @@ export const BUZZ_STOCK: Record<
 /**
  * Background presets sourced directly from Buzz's own tokens.css ramps:
  * Light: Default + step 3 of bee, magenta, iris, cobalt, jade.
- * Dark: Default + step 2 of bee, magenta, iris, cobalt, jade.
+ * Dark: Default + step 4 of bee, magenta, iris, cobalt, jade (distinct at swatch size).
  */
 export const BACKGROUND_PRESETS: Record<ColorMode, readonly SwatchPreset[]> = {
   light: [
@@ -77,11 +77,11 @@ export const BACKGROUND_PRESETS: Record<ColorMode, readonly SwatchPreset[]> = {
   ],
   dark: [
     { id: "default", label: "Buzz default", hex: null, previewHex: "#101010" },
-    { id: "bee", label: "Warm dark", hex: "#171511", previewHex: "#171511" },
-    { id: "magenta", label: "Plum dark", hex: "#191415", previewHex: "#191415" },
-    { id: "iris", label: "Indigo dark", hex: "#14151A", previewHex: "#14151A" },
-    { id: "cobalt", label: "Navy dark", hex: "#131519", previewHex: "#131519" },
-    { id: "jade", label: "Pine dark", hex: "#121715", previewHex: "#121715" },
+    { id: "bee", label: "Warm dark", hex: "#312B1C", previewHex: "#312B1C" },
+    { id: "magenta", label: "Plum dark", hex: "#38252C", previewHex: "#38252C" },
+    { id: "iris", label: "Indigo dark", hex: "#272A3C", previewHex: "#272A3C" },
+    { id: "cobalt", label: "Navy dark", hex: "#212C3A", previewHex: "#212C3A" },
+    { id: "jade", label: "Pine dark", hex: "#1E3029", previewHex: "#1E3029" },
   ],
 };
 
@@ -242,18 +242,37 @@ export const BACKGROUND_TOKEN_LIST = [
   "--affordance-selected",
   "--text-standard",
   "--text-primary",
+  "--text-accent",
   "--text-subtle",
   "--text-secondary",
   "--text-metadata",
   "--text-tertiary",
+  "--text-quiet-control",
+  "--text-unavailable",
+  "--text-disabled",
+  "--text-danger",
+  "--text-call-leave",
+  "--text-warning",
+  "--text-success",
+  "--text-search-match",
+  "--surface-search-match",
+  "--text-categorical-purple",
+  "--text-categorical-blue",
+  "--text-categorical-green",
+  "--text-categorical-amber",
   "--text-navigation",
   "--text-navigation-unread",
   "--text-row",
   "--text-row-subtle",
   "--text-row-metadata",
+  "--text-row-selected-detail",
   "--text-control-selected",
   "--text-chrome-subtle",
   "--text-mention",
+  "--text-inverse",
+  "--text-on-prominent",
+  "--surface-inverse",
+  "--affordance-prominent",
   "--icon-subtle",
   "--texture-dots-color",
 ] as const;

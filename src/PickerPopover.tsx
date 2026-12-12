@@ -17,12 +17,13 @@ export interface PickerPopoverProps {
   value: string;
   anchorEl: HTMLElement | null;
   recent: readonly string[];
-  /** When set, shows contrast of this highlight color against its target surface. */
-  surfaceForWarning?: { hex: string; minContrast: number } | undefined;
+  /** When set, shows contrast of this accent or highlight color against its target surface(s). */
+  surfaceForWarning?: { surfaces: readonly string[]; minContrast: number } | undefined;
   /** Optional button to reset a highlight back to following the accent. */
   canFollowAccent?: boolean | undefined;
   onFollowAccent?: (() => void) | undefined;
   onChange: (hex: string, commitRecent?: boolean) => void;
+  onCommitRecent?: ((hex: string) => void) | undefined;
   onClose: () => void;
 }
 
@@ -36,6 +37,16 @@ function getEyeDropper(): EyeDropperCtor | null {
   return typeof ctor === "function" ? ctor : null;
 }
 
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const nodes = container.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), input:not([disabled]):not([type="hidden"]), [tabindex]:not([tabindex="-1"])',
+  );
+  return Array.from(nodes).filter((el) => {
+    const style = window.getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none";
+  });
+}
+
 export function createPickerPopover(React: BuzzReact) {
   return function PickerPopover({
     label,
@@ -46,6 +57,7 @@ export function createPickerPopover(React: BuzzReact) {
     canFollowAccent,
     onFollowAccent,
     onChange,
+    onCommitRecent,
     onClose,
   }: PickerPopoverProps) {
     const popoverRef = React.useRef<HTMLDivElement | null>(null);
@@ -59,6 +71,22 @@ export function createPickerPopover(React: BuzzReact) {
       left: 80,
     });
     const lastAppliedRef = React.useRef<string>(value.toUpperCase());
+    const initialValueRef = React.useRef<string>(value.toUpperCase());
+    const pendingRecentRef = React.useRef<string | null>(null);
+
+    const flushRecent = React.useCallback(() => {
+      const pending = pendingRecentRef.current;
+      if (pending && pending !== initialValueRef.current) {
+        onCommitRecent?.(pending);
+        initialValueRef.current = pending;
+      }
+      pendingRecentRef.current = null;
+    }, [onCommitRecent]);
+
+    const handleClose = React.useCallback(() => {
+      flushRecent();
+      onClose();
+    }, [flushRecent, onClose]);
 
     // Keep HSV and text field in sync when external value changes (e.g., clearer shade or recent click).
     React.useEffect(() => {
@@ -108,13 +136,31 @@ export function createPickerPopover(React: BuzzReact) {
       };
     }, [updatePosition]);
 
-    // Close on Escape (returning focus to trigger) or pointer down outside.
+    // Close on Escape (returning focus to trigger), trap Tab within dialog, or close on outside pointerdown.
     React.useEffect(() => {
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          handleClose();
+          return;
+        }
+        if (event.key === "Tab" && popoverRef.current) {
+          const focusables = getFocusableElements(popoverRef.current);
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement as HTMLElement | null;
+          if (!active || !popoverRef.current.contains(active)) {
+            event.preventDefault();
+            first.focus();
+          } else if (event.shiftKey && active === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && active === last) {
+            event.preventDefault();
+            first.focus();
+          }
         }
       };
       const onPointerDown = (event: PointerEvent) => {
@@ -122,7 +168,7 @@ export function createPickerPopover(React: BuzzReact) {
         if (!target) return;
         if (popoverRef.current?.contains(target)) return;
         if (anchorEl?.contains(target)) return;
-        onClose();
+        handleClose();
       };
       document.addEventListener("keydown", onKeyDown, true);
       document.addEventListener("pointerdown", onPointerDown, true);
@@ -130,7 +176,7 @@ export function createPickerPopover(React: BuzzReact) {
         document.removeEventListener("keydown", onKeyDown, true);
         document.removeEventListener("pointerdown", onPointerDown, true);
       };
-    }, [anchorEl, onClose]);
+    }, [anchorEl, handleClose]);
 
     // Focus shade square on open for smooth keyboard use.
     React.useEffect(() => {
@@ -138,7 +184,7 @@ export function createPickerPopover(React: BuzzReact) {
     }, []);
 
     const applyHsv = React.useCallback(
-      (next: Hsv, commitRecent = false) => {
+      (next: Hsv, commitRecentNow = false) => {
         const clamped: Hsv = {
           h: ((next.h % 360) + 360) % 360,
           s: clamp(next.s, 0, 1),
@@ -146,10 +192,12 @@ export function createPickerPopover(React: BuzzReact) {
         };
         const hex = hsvToHex(clamped);
         lastAppliedRef.current = hex;
+        pendingRecentRef.current = commitRecentNow ? null : hex;
+        if (commitRecentNow) initialValueRef.current = hex;
         setHsv(clamped);
         setHexText(hex);
         setHexError(null);
-        onChange(hex, commitRecent);
+        onChange(hex, commitRecentNow);
       },
       [onChange],
     );
@@ -173,6 +221,7 @@ export function createPickerPopover(React: BuzzReact) {
       applyHsv({ h: ratio * 360, s: hsv.s, v: hsv.v }, commit);
     };
 
+    // Arrow-key nudges apply live without flooding Recent; final shade records on close.
     const handleShadeKeyDown = (event: {
       key: string;
       shiftKey: boolean;
@@ -181,22 +230,22 @@ export function createPickerPopover(React: BuzzReact) {
       const step = event.shiftKey ? 0.1 : 0.02;
       if (event.key === "ArrowRight") {
         event.preventDefault();
-        applyHsv({ ...hsv, s: hsv.s + step }, true);
+        applyHsv({ ...hsv, s: hsv.s + step }, false);
       } else if (event.key === "ArrowLeft") {
         event.preventDefault();
-        applyHsv({ ...hsv, s: hsv.s - step }, true);
+        applyHsv({ ...hsv, s: hsv.s - step }, false);
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
-        applyHsv({ ...hsv, v: hsv.v + step }, true);
+        applyHsv({ ...hsv, v: hsv.v + step }, false);
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
-        applyHsv({ ...hsv, v: hsv.v - step }, true);
+        applyHsv({ ...hsv, v: hsv.v - step }, false);
       } else if (event.key === "Home") {
         event.preventDefault();
-        applyHsv({ ...hsv, s: 0, v: 1 }, true);
+        applyHsv({ ...hsv, s: 0, v: 1 }, false);
       } else if (event.key === "End") {
         event.preventDefault();
-        applyHsv({ ...hsv, s: 1, v: 0 }, true);
+        applyHsv({ ...hsv, s: 1, v: 0 }, false);
       }
     };
 
@@ -208,32 +257,38 @@ export function createPickerPopover(React: BuzzReact) {
       const step = event.shiftKey ? 15 : 3;
       if (event.key === "ArrowRight" || event.key === "ArrowUp") {
         event.preventDefault();
-        applyHsv({ ...hsv, h: (hsv.h + step) % 360 }, true);
+        applyHsv({ ...hsv, h: (hsv.h + step) % 360 }, false);
       } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
         event.preventDefault();
-        applyHsv({ ...hsv, h: (hsv.h - step + 360) % 360 }, true);
+        applyHsv({ ...hsv, h: (hsv.h - step + 360) % 360 }, false);
       } else if (event.key === "Home") {
         event.preventDefault();
-        applyHsv({ ...hsv, h: 0 }, true);
+        applyHsv({ ...hsv, h: 0 }, false);
       } else if (event.key === "End") {
         event.preventDefault();
-        applyHsv({ ...hsv, h: 359 }, true);
+        applyHsv({ ...hsv, h: 359 }, false);
       }
     };
 
-    const commitHexText = (raw: string, showErrorIfIncomplete: boolean) => {
+    const commitHexText = (
+      raw: string,
+      showErrorIfIncomplete: boolean,
+      commitRecentNow = false,
+    ) => {
       setHexText(raw);
       const parsed = parseHex(raw);
       if (parsed.ok) {
         setHexError(null);
         const nextHsv = hexToHsv(parsed.hex);
         lastAppliedRef.current = parsed.hex;
+        pendingRecentRef.current = commitRecentNow ? null : parsed.hex;
+        if (commitRecentNow) initialValueRef.current = parsed.hex;
         setHsv((prev) => ({
           h: nextHsv.s < 0.005 ? prev.h : nextHsv.h,
           s: nextHsv.s,
           v: nextHsv.v,
         }));
-        onChange(parsed.hex, true);
+        onChange(parsed.hex, commitRecentNow);
         return;
       }
       if (showErrorIfIncomplete) {
@@ -256,7 +311,7 @@ export function createPickerPopover(React: BuzzReact) {
         const result = await new EyeDropper().open();
         const parsed = parseHex(result.sRGBHex);
         if (parsed.ok) {
-          commitHexText(parsed.hex, true);
+          commitHexText(parsed.hex, true, true);
         }
       } catch {
         // User cancelled eyedropper.
@@ -269,9 +324,14 @@ export function createPickerPopover(React: BuzzReact) {
     const inkLabel = ink === "#000000" ? "Black text" : "White text";
     const textRatio = contrastRatio(activeHex, ink);
 
-    const highlightRatio = surfaceForWarning
-      ? contrastRatio(activeHex, surfaceForWarning.hex)
-      : null;
+    const highlightRatio =
+      surfaceForWarning && surfaceForWarning.surfaces.length > 0
+        ? Math.min(
+            ...surfaceForWarning.surfaces.map((surface) =>
+              contrastRatio(activeHex, surface),
+            ),
+          )
+        : null;
     const isLowHighlight =
       surfaceForWarning !== undefined &&
       highlightRatio !== null &&
@@ -284,6 +344,7 @@ export function createPickerPopover(React: BuzzReact) {
         ref={popoverRef}
         className="bcc-popover"
         role="dialog"
+        aria-modal="true"
         aria-label={`Choose ${label}`}
         style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
       >
@@ -383,19 +444,19 @@ export function createPickerPopover(React: BuzzReact) {
               aria-invalid={hexError ? true : undefined}
               aria-describedby={hexError ? "bcc-hex-error-msg" : undefined}
               placeholder="#1475E1"
-              onChange={(event) => commitHexText(event.target.value, false)}
+              onChange={(event) => commitHexText(event.target.value, false, false)}
               onPaste={(event) => {
                 const pasted = event.clipboardData?.getData("text");
                 if (typeof pasted === "string") {
                   event.preventDefault();
-                  commitHexText(pasted, true);
+                  commitHexText(pasted, true, true);
                 }
               }}
-              onBlur={() => commitHexText(hexText, true)}
+              onBlur={() => commitHexText(hexText, true, false)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  commitHexText(hexText, true);
+                  commitHexText(hexText, true, true);
                 }
               }}
             />
@@ -451,7 +512,7 @@ export function createPickerPopover(React: BuzzReact) {
                 className="bcc-native-color-input"
                 value={activeHex}
                 aria-label="Open system color picker"
-                onChange={(event) => commitHexText(event.target.value, true)}
+                onChange={(event) => commitHexText(event.target.value, true, false)}
               />
             </label>
           )}
@@ -476,7 +537,7 @@ export function createPickerPopover(React: BuzzReact) {
                   style={{ backgroundColor: hex }}
                   aria-label={`Use recent color ${hex}`}
                   title={hex}
-                  onClick={() => commitHexText(hex, true)}
+                  onClick={() => commitHexText(hex, true, true)}
                 />
               ))}
             </div>

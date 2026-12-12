@@ -250,11 +250,15 @@ export function formatContrast(ratio: number): string {
   return `${(Math.floor(ratio * 10) / 10).toFixed(1)} to 1`;
 }
 
-/** Always returns #000000 or #FFFFFF with WCAG contrast >= 4.58:1 against any color. */
+/**
+ * Always returns #000000 or #FFFFFF with WCAG contrast >= 4.5:1 against any color.
+ * Prefers #FFFFFF whenever white already meets WCAG AA (>= 4.5:1), matching Buzz's
+ * own cobalt (#1475E1) and magenta (#DF1E85) white-ink treatment.
+ */
 export function bestInk(bgHex: string): "#000000" | "#FFFFFF" {
-  return contrastRatio(bgHex, BLACK) >= contrastRatio(bgHex, WHITE)
-    ? BLACK
-    : WHITE;
+  const whiteRatio = contrastRatio(bgHex, WHITE);
+  if (whiteRatio >= 4.5) return WHITE;
+  return contrastRatio(bgHex, BLACK) >= whiteRatio ? BLACK : WHITE;
 }
 
 export function mixHex(hexA: string, hexB: string, weightB: number): string {
@@ -276,7 +280,7 @@ export function deriveReadableInk(
   surfaces: readonly string[],
   primaryInk: "#000000" | "#FFFFFF",
   desiredSoftness: number,
-  minRatio = 4.6,
+  minRatio = 4.55,
 ): string {
   const targetSurface = surfaces[0] ?? (primaryInk === BLACK ? WHITE : BLACK);
   const allPass = (candidate: string) =>
@@ -326,20 +330,22 @@ export function ensureSurfaceContrast(
 }
 
 /**
- * Derives a link color in the accent's hue that meets >= minRatio on every
- * provided surface.
+ * Derives a colored semantic ink (danger, success, warning, link, categorical)
+ * in the seed color's OKLCH hue that meets >= minRatio against ALL provided
+ * surfaces. If full chroma cannot hit minRatio on every surface, smoothly
+ * blends toward primaryInk so hue stays recognizable without ever failing AA.
  */
-export function deriveReadableLinkColor(
-  accentHex: string,
+export function deriveReadableColoredInk(
+  seedHex: string,
   surfaces: readonly string[],
-  minRatio = 4.6,
+  primaryInk: "#000000" | "#FFFFFF",
+  minRatio = 4.55,
 ): string {
   const allPass = (candidate: string) =>
     surfaces.every((s) => contrastRatio(candidate, s) >= minRatio);
-  if (allPass(accentHex)) return accentHex;
+  if (allPass(seedHex)) return seedHex.toUpperCase();
 
-  const base = hexToOklch(accentHex);
-  const primaryInk = bestInk(surfaces[0] ?? WHITE);
+  const base = hexToOklch(seedHex);
   const goDarker = primaryInk === BLACK;
 
   let lo = goDarker ? 0 : base.l;
@@ -357,22 +363,63 @@ export function deriveReadableLinkColor(
       else lo = mid;
     }
   }
-  return found ?? primaryInk;
+  if (found) return found;
+
+  // If even extreme lightness with full chroma falls short (e.g., on mid-gray or
+  // complementary saturated surfaces), blend toward primaryInk until all surfaces pass.
+  const extremeHue = oklchToHex({
+    l: goDarker ? 0.14 : 0.92,
+    c: base.c * 0.85,
+    h: base.h,
+  });
+  if (!allPass(primaryInk)) return primaryInk;
+
+  let mLo = 0;
+  let mHi = 1;
+  let blended: string = primaryInk;
+  for (let i = 0; i < 18; i++) {
+    const mid = (mLo + mHi) / 2;
+    const cand = mixHex(extremeHue, primaryInk, mid);
+    if (allPass(cand)) {
+      blended = cand;
+      mHi = mid;
+    } else {
+      mLo = mid;
+    }
+  }
+  return blended;
 }
 
 /**
- * Given a highlight color that is too close to its surface, returns a clearer
- * shade in the same OKLCH hue with contrast >= targetRatio.
+ * Derives a link color in the accent's hue that meets >= minRatio on every
+ * provided surface.
  */
-export function suggestClearerShade(
+export function deriveReadableLinkColor(
+  accentHex: string,
+  surfaces: readonly string[],
+  minRatio = 4.55,
+): string {
+  const primaryInk = bestInk(surfaces[0] ?? WHITE);
+  return deriveReadableColoredInk(accentHex, surfaces, primaryInk, minRatio);
+}
+
+/**
+ * Given a highlight color that is too close to its surface(s), returns a clearer
+ * shade in the same OKLCH hue with contrast >= targetRatio against every surface.
+ */
+export function suggestClearerShadeMulti(
   highlightHex: string,
-  surfaceHex: string,
+  surfaces: readonly string[],
   targetRatio: number,
 ): string {
-  if (contrastRatio(highlightHex, surfaceHex) >= targetRatio) return highlightHex;
+  const list = surfaces.length > 0 ? surfaces : [WHITE];
+  const allPass = (cand: string) =>
+    list.every((s) => contrastRatio(cand, s) >= targetRatio);
+  if (allPass(highlightHex)) return highlightHex.toUpperCase();
+
   const base = hexToOklch(highlightHex);
-  const surfaceOklch = hexToOklch(surfaceHex);
-  const primaryInk = bestInk(surfaceHex);
+  const surfaceOklch = hexToOklch(list[0]);
+  const primaryInk = bestInk(list[0]);
   const preferLighter = primaryInk === WHITE;
 
   const searchDirection = (lighter: boolean): string | null => {
@@ -382,7 +429,7 @@ export function suggestClearerShade(
     for (let i = 0; i < 20; i++) {
       const mid = (lo + hi) / 2;
       const cand = oklchToHex({ l: mid, c: base.c, h: base.h });
-      if (contrastRatio(cand, surfaceHex) >= targetRatio) {
+      if (allPass(cand)) {
         best = cand;
         if (lighter) hi = mid;
         else lo = mid;
@@ -398,7 +445,19 @@ export function suggestClearerShade(
   if (first) return first;
   const second = searchDirection(!preferLighter);
   if (second) return second;
-  return primaryInk;
+  return deriveReadableColoredInk(highlightHex, list, primaryInk, targetRatio);
+}
+
+/**
+ * Given a highlight color that is too close to its surface, returns a clearer
+ * shade in the same OKLCH hue with contrast >= targetRatio.
+ */
+export function suggestClearerShade(
+  highlightHex: string,
+  surfaceHex: string,
+  targetRatio: number,
+): string {
+  return suggestClearerShadeMulti(highlightHex, [surfaceHex], targetRatio);
 }
 
 export interface AccentRamp {
@@ -474,7 +533,7 @@ export function generateAccentRamp(
 
   const ink = bestInk(step9);
   const refSurface = surfaceHex ?? (isLight ? WHITE : "#1A1A1A");
-  const link = deriveReadableLinkColor(step9, [refSurface], 4.6);
+  const link = deriveReadableLinkColor(step9, [refSurface], 4.55);
 
   return {
     steps: [
@@ -513,6 +572,7 @@ export interface BackgroundLadder {
   surfaceMessageHover: string;
   surfaceMessageRaised: string;
   surfaceMessageRaisedHover: string;
+  surfaceSearchMatch: string;
   borderStandard: string;
   borderMessageThread: string;
   borderProminent: string;
@@ -531,6 +591,18 @@ export interface BackgroundLadder {
   textStandard: string;
   textSubtle: string;
   textMetadata: string;
+  textQuietControl: string;
+  textUnavailable: string;
+  textDisabled: string;
+  textDanger: string;
+  textCallLeave: string;
+  textWarning: string;
+  textSuccess: string;
+  textSearchMatch: string;
+  textCategoricalPurple: string;
+  textCategoricalBlue: string;
+  textCategoricalGreen: string;
+  textCategoricalAmber: string;
   textNavigation: string;
   textNavigationUnread: string;
   textInverse: string;
@@ -540,8 +612,8 @@ export interface BackgroundLadder {
 
 /**
  * Generates a cohesive Buzz surface and readable text ladder from any chosen
- * background hex. Every surface guarantees >= 4.5:1 body text contrast with
- * primaryInk, subtle text, and metadata text.
+ * background hex. Every surface guarantees >= 4.5:1 contrast with primaryInk,
+ * subtle text, metadata text, and all semantic status/categorical text tokens.
  */
 export function generateBackgroundLadder(
   bgHex: string,
@@ -584,6 +656,15 @@ export function generateBackgroundLadder(
     ? step(+0.148, 0.72)
     : surfaceMessageHover;
   const surfaceSheetCard = mixHex(surfaceMessage, surfacePanel, 0.5);
+  const surfaceSearchMatch = ensureSurfaceContrast(
+    oklchToHex({
+      l: isDarkSurface ? clamp(base.l + 0.14, 0.18, 0.42) : clamp(base.l - 0.05, 0.78, 0.95),
+      c: 0.08,
+      h: 82,
+    }),
+    primaryInk,
+    4.6,
+  );
 
   const borderStandard = oklchToHex({
     l: clamp(base.l + (isDarkSurface ? 0.14 : -0.11), 0.12, 0.88),
@@ -643,16 +724,78 @@ export function generateBackgroundLadder(
     affordanceSelected,
   ];
 
-  // Primary ink is pure black or pure white (>= 4.58:1 on every color).
+  // Primary ink is pure black or pure white (>= 4.5:1 on every color).
   const textStandard = primaryInk;
   const textInverse = primaryInk === BLACK ? WHITE : BLACK;
-  const textSubtle = deriveReadableInk(allBodySurfaces, primaryInk, 0.24, 4.6);
-  const textMetadata = deriveReadableInk(allBodySurfaces, primaryInk, 0.34, 4.6);
+  const textSubtle = deriveReadableInk(allBodySurfaces, primaryInk, 0.24, 4.55);
+  const textMetadata = deriveReadableInk(allBodySurfaces, primaryInk, 0.34, 4.55);
+  const textQuietControl = deriveReadableInk(allBodySurfaces, primaryInk, 0.38, 4.55);
+  // Disabled/unavailable stays visibly muted while exceeding Buzz's stock 2.38–3.00:1.
+  const textUnavailable = deriveReadableInk(allBodySurfaces, primaryInk, 0.48, 3.05);
+  const textDisabled = textUnavailable;
+
+  // Semantic status and categorical text tokens derived in Buzz's native hues,
+  // guaranteed >= 4.5:1 against every recolored surface.
+  const textDanger = deriveReadableColoredInk(
+    isDarkSurface ? "#FFD1D9" : "#641723",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCallLeave = deriveReadableColoredInk(
+    isDarkSurface ? "#FF9592" : "#B91C1C",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textWarning = deriveReadableColoredInk(
+    isDarkSurface ? "#FFE7B3" : "#4F3422",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textSuccess = deriveReadableColoredInk(
+    isDarkSurface ? "#B1F1CB" : "#193B2D",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textSearchMatch = deriveReadableColoredInk(
+    isDarkSurface ? "#FFE7B3" : "#4F3422",
+    [...allBodySurfaces, surfaceSearchMatch],
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalPurple = deriveReadableColoredInk(
+    isDarkSurface ? "#ECD9FA" : "#402060",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalBlue = deriveReadableColoredInk(
+    isDarkSurface ? "#C2E6FF" : "#113264",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalGreen = deriveReadableColoredInk(
+    isDarkSurface ? "#B1F1CB" : "#193B2D",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalAmber = deriveReadableColoredInk(
+    isDarkSurface ? "#FFE7B3" : "#4F3422",
+    allBodySurfaces,
+    primaryInk,
+    4.55,
+  );
+
   const textNavigation = deriveReadableInk(
-    [bgApp, surfacePanel, affordanceRowHover],
+    [...allBodySurfaces, affordanceRowHover],
     primaryInk,
     0.16,
-    4.6,
+    4.55,
   );
   const textNavigationUnread = primaryInk;
   const textureDotsColor = mixHex(bgApp, isDarkSurface ? WHITE : BLACK, 0.06);
@@ -670,6 +813,7 @@ export function generateBackgroundLadder(
     surfaceMessageHover,
     surfaceMessageRaised,
     surfaceMessageRaisedHover,
+    surfaceSearchMatch,
     borderStandard,
     borderMessageThread,
     borderProminent,
@@ -688,6 +832,18 @@ export function generateBackgroundLadder(
     textStandard,
     textSubtle,
     textMetadata,
+    textQuietControl,
+    textUnavailable,
+    textDisabled,
+    textDanger,
+    textCallLeave,
+    textWarning,
+    textSuccess,
+    textSearchMatch,
+    textCategoricalPurple,
+    textCategoricalBlue,
+    textCategoricalGreen,
+    textCategoricalAmber,
     textNavigation,
     textNavigationUnread,
     textInverse,

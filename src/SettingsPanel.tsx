@@ -3,11 +3,14 @@ import { formatContrast, type ColorMode } from "./color";
 import { createPickerPopover } from "./PickerPopover";
 import { createPreview } from "./Preview";
 import {
+  getAccentCheckSurfaces,
+  getHighlightCheckSurfaces,
   hasCustomHighlights,
   isAnyCustomized,
   parseCopiedColors,
   resolveModePreview,
   serializeColorsForCopy,
+  type CustomColorsConfig,
   type CustomColorsStore,
 } from "./state";
 import {
@@ -31,7 +34,7 @@ export interface SettingsPanelDeps {
   getHostAccentHex: (mode: ColorMode) => string;
   writeClipboard: (text: string) => Promise<boolean>;
   readClipboard: () => Promise<string | null>;
-  notify?: (message: string) => void;
+  notify?: (message: string, undo?: () => void) => void;
 }
 
 export function createSettingsPanel(
@@ -71,11 +74,28 @@ export function createSettingsPanel(
     const [status, setStatus] = React.useState<{
       text: string;
       isError: boolean;
+      undoConfig?: CustomColorsConfig | undefined;
     } | null>(null);
 
     const bgSwatchesRef = React.useRef<(HTMLButtonElement | null)[]>([]);
     const accentSwatchesRef = React.useRef<(HTMLButtonElement | null)[]>([]);
+    const highlightButtonsRef = React.useRef<
+      Partial<Record<HighlightKey, HTMLButtonElement | null>>
+    >({});
     const pasteInputRef = React.useRef<HTMLInputElement | null>(null);
+
+    // Sync status & Undo button whenever resetAll is triggered (button or shortcut).
+    React.useEffect(() => {
+      return deps.store.subscribeReset((previous) => {
+        setPickerTarget(null);
+        setPickerAnchor(null);
+        setStatus({
+          text: "Restored Buzz default colors.",
+          isError: false,
+          undoConfig: previous,
+        });
+      });
+    }, []);
 
     const bgPresets = BACKGROUND_PRESETS[editMode];
     const accentPresets = ACCENT_PRESETS[editMode];
@@ -192,17 +212,19 @@ export function createSettingsPanel(
     };
 
     const handleReset = () => {
-      deps.store.resetAll();
-      setPickerTarget(null);
-      setPickerAnchor(null);
-      setStatus({ text: "Restored Buzz default colors.", isError: false });
-      deps.notify?.("Reset to Buzz colors");
+      const previous = deps.store.resetAll();
+      deps.notify?.("Restored Buzz default colors", () => {
+        deps.store.replaceAll(previous);
+        setStatus({ text: "Restored your previous colors.", isError: false });
+      });
     };
 
     // Determine picker metadata when open
     let pickerValue = resolved.bgApp;
     let pickerLabel = "Background color";
-    let pickerSurfaceForWarning: { hex: string; minContrast: number } | undefined;
+    let pickerSurfaceForWarning:
+      | { surfaces: readonly string[]; minContrast: number }
+      | undefined;
     let pickerCanFollowAccent = false;
     let pickerOnFollowAccent: (() => void) | undefined;
     let pickerOnChange: (hex: string, commit?: boolean) => void = () => {};
@@ -215,6 +237,10 @@ export function createSettingsPanel(
     } else if (pickerTarget?.kind === "accent") {
       pickerValue = palette.accent ?? resolved.accentHex;
       pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} accent color`;
+      pickerSurfaceForWarning = {
+        surfaces: getAccentCheckSurfaces(resolved),
+        minContrast: 3.0,
+      };
       pickerOnChange = (hex, commit) => deps.store.setAccent(editMode, hex, commit);
     } else if (pickerTarget?.kind === "highlight") {
       const def = HIGHLIGHTS.find((h) => h.key === pickerTarget.key)!;
@@ -224,12 +250,7 @@ export function createSettingsPanel(
         (def.key === "links" ? resolved.linkColor : resolved.accentHex);
       pickerLabel = `${def.label} color`;
       pickerSurfaceForWarning = {
-        hex:
-          def.surfaceRole === "bgApp"
-            ? resolved.bgApp
-            : def.surfaceRole === "surfaceComposer"
-              ? resolved.surfaceComposer
-              : resolved.surfacePanel,
+        surfaces: getHighlightCheckSurfaces(def.key, resolved),
         minContrast: def.minContrast,
       };
       pickerCanFollowAccent = currentOverride !== null;
@@ -511,6 +532,31 @@ export function createSettingsPanel(
                   )}
                 </button>
               </div>
+
+              {resolved.accentWarning && (
+                <div className="bcc-warning-banner" role="status">
+                  <span>
+                    Hard to see on this background (
+                    {formatContrast(resolved.accentWarning.ratio)}).
+                  </span>
+                  <button
+                    type="button"
+                    className="bcc-fix-btn"
+                    onClick={() => {
+                      const suggested = resolved.accentWarning!.suggestedHex;
+                      deps.store.setAccent(editMode, suggested, true);
+                      setStatus({
+                        text: `Updated accent to ${suggested} for clearer contrast.`,
+                        isError: false,
+                      });
+                      const customBtn = accentSwatchesRef.current[accentPresets.length];
+                      customBtn?.focus();
+                    }}
+                  >
+                    Use a clearer shade
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Highlights row (collapsible -> 5 numbered items) */}
@@ -578,6 +624,9 @@ export function createSettingsPanel(
                           </span>
 
                           <button
+                            ref={(el) => {
+                              highlightButtonsRef.current[def.key] = el;
+                            }}
                             type="button"
                             className="bcc-row-picker-btn"
                             aria-label={`${def.label}: ${customHex ?? "Accent"}, choose color`}
@@ -621,6 +670,7 @@ export function createSettingsPanel(
                                   text: `Updated ${def.label.toLowerCase()} to ${warning.suggestedHex} for clearer contrast.`,
                                   isError: false,
                                 });
+                                highlightButtonsRef.current[def.key]?.focus();
                               }}
                             >
                               Use a clearer shade
@@ -657,7 +707,7 @@ export function createSettingsPanel(
                 type="button"
                 className="bcc-text-btn"
                 disabled={!anyCustom}
-                title="Shortcut: Cmd/Ctrl+Shift+Alt+0"
+                title="Shortcut: Cmd/Ctrl+Shift+0"
                 onClick={handleReset}
               >
                 Reset to Buzz colors
@@ -709,13 +759,33 @@ export function createSettingsPanel(
             )}
 
             {status && (
-              <p
-                className={`bcc-status-msg${status.isError ? " bcc-status-error" : ""}`}
-                role={status.isError ? "alert" : "status"}
-                aria-live="polite"
-              >
-                {status.text}
-              </p>
+              <div className="bcc-status-row">
+                <p
+                  className={`bcc-status-msg${status.isError ? " bcc-status-error" : ""}`}
+                  role={status.isError ? "alert" : "status"}
+                  aria-live="polite"
+                >
+                  {status.text}
+                </p>
+                {status.undoConfig && (
+                  <button
+                    type="button"
+                    className="bcc-undo-btn"
+                    onClick={() => {
+                      const prev = status.undoConfig;
+                      if (prev) {
+                        deps.store.replaceAll(prev);
+                        setStatus({
+                          text: "Restored your previous colors.",
+                          isError: false,
+                        });
+                      }
+                    }}
+                  >
+                    Undo
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -736,6 +806,7 @@ export function createSettingsPanel(
             canFollowAccent={pickerCanFollowAccent}
             onFollowAccent={pickerOnFollowAccent}
             onChange={pickerOnChange}
+            onCommitRecent={(hex) => deps.store.recordRecent(hex)}
             onClose={closePicker}
           />
         )}

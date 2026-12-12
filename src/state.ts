@@ -9,7 +9,7 @@ import {
   mixHex,
   normalizeHexOrNull,
   parseHex,
-  suggestClearerShade,
+  suggestClearerShadeMulti,
   type ColorMode,
 } from "./color.ts";
 import { BUZZ_STOCK, HIGHLIGHTS, HIGHLIGHT_KEYS, type HighlightKey } from "./tokens.ts";
@@ -261,6 +261,15 @@ export interface HighlightContrastWarning {
   suggestedHex: string;
 }
 
+export interface AccentContrastWarning {
+  ratio: number;
+  minRatio: number;
+  surfaceHex: string;
+  currentHex: string;
+  suggestedHex: string;
+  affectedKeys: readonly HighlightKey[];
+}
+
 export interface ResolvedModePreview {
   bgApp: string;
   surfacePanel: string;
@@ -279,7 +288,45 @@ export interface ResolvedModePreview {
   linkColor: string;
   unreadBadgeFill: string;
   unreadBadgeText: string;
+  accentWarning: AccentContrastWarning | null;
   warnings: Partial<Record<HighlightKey, HighlightContrastWarning>>;
+}
+
+/**
+ * Returns the exact set of surfaces a highlight role is evaluated against,
+ * shared between SettingsPanel warnings and PickerPopover live contrast status.
+ */
+export function getHighlightCheckSurfaces(
+  key: HighlightKey,
+  resolved: Pick<
+    ResolvedModePreview,
+    "bgApp" | "surfacePanel" | "surfaceComposer" | "surfaceMessage"
+  >,
+): readonly string[] {
+  if (key === "links") {
+    return [resolved.surfacePanel, resolved.surfaceMessage, resolved.bgApp];
+  }
+  if (key === "ownMessages") {
+    return [resolved.surfacePanel];
+  }
+  if (key === "sendButton") {
+    return [resolved.surfaceComposer];
+  }
+  // selectedRow and unreadBadges sit on the app/sidebar background.
+  return [resolved.bgApp];
+}
+
+/**
+ * Returns the surfaces evaluated for an accent color (covering the fill
+ * highlights that follow the accent: selected row, own bubble, Send, unread badge).
+ */
+export function getAccentCheckSurfaces(
+  resolved: Pick<
+    ResolvedModePreview,
+    "bgApp" | "surfacePanel" | "surfaceComposer"
+  >,
+): readonly string[] {
+  return [resolved.bgApp, resolved.surfacePanel, resolved.surfaceComposer];
 }
 
 /**
@@ -317,20 +364,24 @@ export function resolveModePreview(
   const sendButtonText = bestInk(sendButtonFill);
 
   // Links: if explicitly customized, render exact chosen color (so user sees it and gets a warning if low contrast);
-  // if following accent, derive a readable link shade in the accent's hue.
+  // if following accent, derive the exact same readable link shade that buildThemeStylesheet emits.
   const linkColor = palette.highlights.links
     ? palette.highlights.links
-    : deriveReadableLinkColor(accentRamp.steps[8], [surfacePanel, surfaceMessage], 4.6);
+    : deriveReadableLinkColor(
+        accentRamp.steps[8],
+        [bgApp, surfacePanel, surfaceMessage, surfaceComposer],
+        4.55,
+      );
 
   const unreadBadgeFill = palette.highlights.unreadBadges ?? accentHex;
   const unreadBadgeText = bestInk(unreadBadgeFill);
 
-  const warnings: Partial<Record<HighlightKey, HighlightContrastWarning>> = {};
-  const surfacesByRole = {
+  const surfaceRef = {
     bgApp,
     surfacePanel,
     surfaceComposer,
-  } as const;
+    surfaceMessage,
+  };
   const effectiveByKey: Record<HighlightKey, string> = {
     selectedRow: selectedRowFill,
     ownMessages: ownMessageFill,
@@ -339,24 +390,26 @@ export function resolveModePreview(
     unreadBadges: unreadBadgeFill,
   };
 
+  const warnings: Partial<Record<HighlightKey, HighlightContrastWarning>> = {};
   for (const def of HIGHLIGHTS) {
     const currentHex = effectiveByKey[def.key];
-    const surfaceHex = surfacesByRole[def.surfaceRole];
-    const ratio = contrastRatio(currentHex, surfaceHex);
-    // For links, also check contrast against received message bubble surface.
-    const secondaryRatio =
-      def.key === "links" ? contrastRatio(currentHex, surfaceMessage) : ratio;
-    const bindingRatio = Math.min(ratio, secondaryRatio);
-    const bindingSurface =
-      def.key === "links" && secondaryRatio < ratio ? surfaceMessage : surfaceHex;
+    const checkSurfaces = getHighlightCheckSurfaces(def.key, surfaceRef);
+    let bindingRatio = Infinity;
+    let bindingSurface = checkSurfaces[0];
+    for (const s of checkSurfaces) {
+      const r = contrastRatio(currentHex, s);
+      if (r < bindingRatio) {
+        bindingRatio = r;
+        bindingSurface = s;
+      }
+    }
 
     if (bindingRatio < def.minContrast) {
       const target = def.key === "links" ? 4.6 : 3.5;
-      // Suggest a shade that clears both panel and message surfaces for links.
-      let suggested = suggestClearerShade(currentHex, bindingSurface, target);
-      if (def.key === "links" && contrastRatio(suggested, surfacePanel) < 4.5) {
-        suggested = deriveReadableLinkColor(currentHex, [surfacePanel, surfaceMessage], 4.6);
-      }
+      const suggested =
+        def.key === "links"
+          ? deriveReadableLinkColor(currentHex, checkSurfaces, 4.6)
+          : suggestClearerShadeMulti(currentHex, checkSurfaces, target);
       warnings[def.key] = {
         key: def.key,
         ratio: bindingRatio,
@@ -364,6 +417,40 @@ export function resolveModePreview(
         surfaceHex: bindingSurface,
         currentHex,
         suggestedHex: suggested,
+      };
+    }
+  }
+
+  // Accent-level warning (visible even when Highlights is collapsed): triggers
+  // whenever any fill highlight currently following the accent falls below 3:1.
+  const accentFollowingFillKeys = (
+    ["selectedRow", "ownMessages", "sendButton", "unreadBadges"] as const
+  ).filter((key) => palette.highlights[key] === null);
+
+  let accentWarning: AccentContrastWarning | null = null;
+  const affectedFollowing = accentFollowingFillKeys.filter((k) => warnings[k] !== undefined);
+  if (affectedFollowing.length > 0) {
+    let worstRatio = Infinity;
+    let worstSurface = bgApp;
+    const surfacesToClear: string[] = [];
+    for (const key of accentFollowingFillKeys) {
+      for (const s of getHighlightCheckSurfaces(key, surfaceRef)) {
+        if (!surfacesToClear.includes(s)) surfacesToClear.push(s);
+        const r = contrastRatio(accentHex, s);
+        if (r < worstRatio) {
+          worstRatio = r;
+          worstSurface = s;
+        }
+      }
+    }
+    if (worstRatio < 3.0) {
+      accentWarning = {
+        ratio: worstRatio,
+        minRatio: 3.0,
+        surfaceHex: worstSurface,
+        currentHex: accentHex,
+        suggestedHex: suggestClearerShadeMulti(accentHex, surfacesToClear, 3.5),
+        affectedKeys: affectedFollowing,
       };
     }
   }
@@ -386,6 +473,7 @@ export function resolveModePreview(
     linkColor,
     unreadBadgeFill,
     unreadBadgeText,
+    accentWarning,
     warnings,
   };
 }
@@ -399,6 +487,7 @@ export interface StorageLike {
 export interface CustomColorsStore {
   snapshot(): CustomColorsConfig;
   subscribe(listener: () => void): () => void;
+  subscribeReset(listener: (previous: CustomColorsConfig) => void): () => void;
   setBackground(mode: ColorMode, hex: string | null, recordRecent?: boolean): void;
   setAccent(mode: ColorMode, hex: string | null, recordRecent?: boolean): void;
   setHighlight(
@@ -410,7 +499,7 @@ export interface CustomColorsStore {
   recordRecent(hex: string): void;
   resetHighlightsToAccent(mode: ColorMode): void;
   replaceAll(next: CustomColorsConfig): void;
-  resetAll(): void;
+  resetAll(): CustomColorsConfig;
 }
 
 export function createCustomColorsStore(storage?: StorageLike | null): CustomColorsStore {
@@ -428,6 +517,7 @@ export function createCustomColorsStore(storage?: StorageLike | null): CustomCol
   }
 
   const listeners = new Set<() => void>();
+  const resetListeners = new Set<(previous: CustomColorsConfig) => void>();
 
   const persist = (next: CustomColorsConfig) => {
     state = next;
@@ -465,6 +555,12 @@ export function createCustomColorsStore(storage?: StorageLike | null): CustomCol
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+    subscribeReset: (listener) => {
+      resetListeners.add(listener);
+      return () => {
+        resetListeners.delete(listener);
       };
     },
     setBackground: (mode, hex, record = false) => {
@@ -512,10 +608,15 @@ export function createCustomColorsStore(storage?: StorageLike | null): CustomCol
       persist(sanitizeConfig(next));
     },
     resetAll: () => {
+      const previous = state;
       persist({
         ...createDefaultConfig(),
         recent: state.recent,
       });
+      if (isAnyCustomized(previous)) {
+        for (const listener of resetListeners) listener(previous);
+      }
+      return previous;
     },
   };
 }

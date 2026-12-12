@@ -16,6 +16,8 @@ import {
 import {
   createCustomColorsStore,
   createDefaultConfig,
+  getAccentCheckSurfaces,
+  getHighlightCheckSurfaces,
   isAnyCustomized,
   parseCopiedColors,
   resolveModePreview,
@@ -29,7 +31,7 @@ import {
   THEME_STYLE_ID,
   UI_STYLE_ID,
 } from "../src/stylesheet.ts";
-import { HIGHLIGHTS, HIGHLIGHT_KEYS } from "../src/tokens.ts";
+import { BACKGROUND_PRESETS, HIGHLIGHTS, HIGHLIGHT_KEYS } from "../src/tokens.ts";
 
 function createMemoryStorage(): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -271,10 +273,54 @@ test("AC8: Copy/Paste reproduces identical palette and rejects malformed pastes 
   }
 });
 
-// AC #9: Plugin activation & disable/teardown leaves zero CSS or DOM residue behind.
-test("AC9: built plugin.js registers Settings card + Reset shortcut and removes all DOM styles on disable", async () => {
-  const headChildren: Array<{ id: string; textContent: string; remove: () => void }> = [];
+// AC #9 & F4: Plugin activation, Mac reset shortcut aliases, toast + Undo, fallback toast, and zero DOM residue on disable.
+test("AC9 & F4: built plugin.js registers Settings card + Mac Reset shortcut with Undo toast and cleans up all DOM on disable", async () => {
+  type FakeEl = {
+    id: string;
+    className: string;
+    textContent: string;
+    children: FakeEl[];
+    attrs: Record<string, string>;
+    listeners: Record<string, Array<() => void>>;
+    parent?: FakeEl[];
+    setAttribute: (k: string, v: string) => void;
+    appendChild: (child: FakeEl) => FakeEl;
+    addEventListener: (ev: string, fn: () => void) => void;
+    remove: () => void;
+  };
+
+  const headChildren: FakeEl[] = [];
+  const bodyChildren: FakeEl[] = [];
   const storage = createMemoryStorage();
+
+  const makeEl = (): FakeEl => {
+    const el: FakeEl = {
+      id: "",
+      className: "",
+      textContent: "",
+      children: [],
+      attrs: {},
+      listeners: {},
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      appendChild(child) {
+        child.parent = this.children;
+        this.children.push(child);
+        return child;
+      },
+      addEventListener(ev, fn) {
+        (this.listeners[ev] ??= []).push(fn);
+      },
+      remove() {
+        const list = this.parent;
+        if (!list) return;
+        const idx = list.indexOf(this);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    };
+    return el;
+  };
 
   const fakeDoc = {
     documentElement: {
@@ -282,24 +328,24 @@ test("AC9: built plugin.js registers Settings card + Reset shortcut and removes 
       classList: { contains: () => false },
     },
     head: {
-      appendChild(el: { id: string; textContent: string; remove: () => void }) {
+      appendChild(el: FakeEl) {
+        el.parent = headChildren;
         headChildren.push(el);
         return el;
       },
     },
+    body: {
+      appendChild(el: FakeEl) {
+        el.parent = bodyChildren;
+        bodyChildren.push(el);
+        return el;
+      },
+    },
     getElementById(id: string) {
-      return headChildren.find((c) => c.id === id) ?? null;
+      return [...headChildren, ...bodyChildren].find((c) => c.id === id) ?? null;
     },
     createElement(_tag: string) {
-      const el = {
-        id: "",
-        textContent: "",
-        remove() {
-          const idx = headChildren.indexOf(el);
-          if (idx >= 0) headChildren.splice(idx, 1);
-        },
-      };
-      return el;
+      return makeEl();
     },
   };
 
@@ -317,14 +363,26 @@ test("AC9: built plugin.js registers Settings card + Reset shortcut and removes 
     const registeredCards: Array<{ id: string; title: string; group?: string }> = [];
     const registeredShortcuts: Array<{
       id: string;
+      binding: ReadonlyArray<{ key: string; mod?: boolean; shift?: boolean; alt?: boolean }>;
       allowInModal?: boolean;
       allowInEditable?: boolean;
       run: () => void;
     }> = [];
+    const toasts: Array<{ message: string; action?: { label: string; onClick: () => void } }> = [];
 
     const fakeCtx = {
       react: {},
-      reflect: { get: () => undefined },
+      reflect: {
+        get: (name: string) =>
+          name === "ui"
+            ? {
+                toast: (opts: { message: string; action?: { label: string; onClick: () => void } }) => {
+                  toasts.push(opts);
+                  return () => {};
+                },
+              }
+            : undefined,
+      },
       effect: (fn: () => void | (() => void)) => {
         const stop = fn();
         if (typeof stop === "function") cleanups.push(stop);
@@ -335,12 +393,7 @@ test("AC9: built plugin.js registers Settings card + Reset shortcut and removes 
         },
       },
       shortcuts: {
-        register: (shortcut: {
-          id: string;
-          allowInModal?: boolean;
-          allowInEditable?: boolean;
-          run: () => void;
-        }) => {
+        register: (shortcut: (typeof registeredShortcuts)[number]) => {
           registeredShortcuts.push(shortcut);
         },
       },
@@ -384,9 +437,22 @@ test("AC9: built plugin.js registers Settings card + Reset shortcut and removes 
     assert.equal(registeredCards[0].group, "App");
 
     assert.equal(registeredShortcuts.length, 1);
-    assert.equal(registeredShortcuts[0].id, "reset-colors");
-    assert.equal(registeredShortcuts[0].allowInModal, true);
-    assert.equal(registeredShortcuts[0].allowInEditable, true);
+    const resetShortcut = registeredShortcuts[0];
+    assert.equal(resetShortcut.id, "reset-colors");
+    assert.equal(resetShortcut.allowInModal, true);
+    assert.equal(resetShortcut.allowInEditable, true);
+    assert.ok(
+      resetShortcut.binding.some((b) => b.key === "0" && b.mod && b.shift && !b.alt),
+      "Expected Cmd/Ctrl+Shift+0 primary binding",
+    );
+    assert.ok(
+      resetShortcut.binding.some((b) => b.key === ")" && b.mod && b.shift && !b.alt),
+      "Expected Shift+0 ')' character alias for macOS/US keyboards",
+    );
+    assert.ok(
+      resetShortcut.binding.some((b) => b.key === "‚" && b.mod && b.shift && b.alt),
+      "Expected macOS Option+Shift+0 alias",
+    );
 
     const themeStyle = fakeDoc.getElementById(THEME_STYLE_ID);
     const uiStyle = fakeDoc.getElementById(UI_STYLE_ID);
@@ -394,14 +460,42 @@ test("AC9: built plugin.js registers Settings card + Reset shortcut and removes 
     assert.ok(uiStyle, "UI stylesheet should be mounted");
     assert.match(themeStyle.textContent, /--bg-app:\s*#FEFAEC;/);
 
-    // Trigger blind keyboard recovery shortcut -> clears theme stylesheet immediately
-    registeredShortcuts[0].run();
+    // Trigger blind keyboard recovery shortcut -> clears theme stylesheet & emits Undo toast
+    resetShortcut.run();
     assert.equal(themeStyle.textContent, "");
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0].message, /Restored Buzz default colors/i);
+    assert.equal(toasts[0].action?.label, "Undo");
+
+    // Pressing Undo restores the previous custom theme immediately
+    toasts[0].action?.onClick();
+    assert.match(themeStyle.textContent, /--bg-app:\s*#FEFAEC;/);
 
     // Disable / remove plugin -> all injected style tags removed cleanly
     for (const stop of cleanups) stop();
     assert.equal(fakeDoc.getElementById(THEME_STYLE_ID), null);
     assert.equal(fakeDoc.getElementById(UI_STYLE_ID), null);
+    assert.equal(headChildren.length, 0);
+
+    // Verify fallback toast mounts & cleans up cleanly when host ui.toast is absent
+    const fallbackCleanups: Array<() => void> = [];
+    const fallbackShortcuts: typeof registeredShortcuts = [];
+    mod.apply({
+      ...fakeCtx,
+      reflect: { get: () => undefined },
+      effect: (fn: () => void | (() => void)) => {
+        const stop = fn();
+        if (typeof stop === "function") fallbackCleanups.push(stop);
+      },
+      shortcuts: {
+        register: (s: (typeof registeredShortcuts)[number]) => fallbackShortcuts.push(s),
+      },
+    });
+    fallbackShortcuts[0].run();
+    assert.equal(bodyChildren.length, 1, "Expected accessible fallback toast in document.body");
+    assert.equal(bodyChildren[0].attrs.role, "status");
+    for (const stop of fallbackCleanups) stop();
+    assert.equal(bodyChildren.length, 0, "Expected fallback toast removed on plugin disable");
     assert.equal(headChildren.length, 0);
   } finally {
     if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
@@ -411,14 +505,403 @@ test("AC9: built plugin.js registers Settings card + Reset shortcut and removes 
   }
 });
 
-// AC #7 & #10: Structural checks for target sizes >= 32px and responsive preview reflow.
-test("AC7 & AC10: UI stylesheet enforces >= 32px swatch targets and narrow-width preview reflow above controls", () => {
+// F1 & F3: Full 576-combination contrast sweep against Buzz stock Light/Dark + High/Touch baselines.
+test("F1 & F3: every text and link token stays readable across 16 backgrounds x 9 accents x 2 modes x 2 Vibe levels", () => {
+  const BUZZ_BASELINES: Record<string, Record<string, string>> = {
+    "light:high": {
+      "--bg-app": "#f1f1f2",
+      "--surface-panel": "#ffffff",
+      "--surface-message": "#f3f3f4",
+      "--surface-composer": "#ffffff",
+      "--surface-message-own": "#1475e1",
+      "--surface-inverse": "#191919",
+      "--affordance-prominent": "#000000",
+      "--affordance-accent-prominent": "#1475e1",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#ffee9c",
+      "--accent-4": "#dfecfe",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#264975",
+      "--accent-12": "#1e2f45",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#02468e",
+      "--text-standard": "#0f0f0f",
+      "--text-subtle": "#525252",
+      "--text-metadata": "#5f5f5f",
+      "--text-quiet-control": "#808080",
+      "--text-unavailable": "#959595",
+      "--text-disabled": "#959595",
+      "--text-danger": "#a9252c",
+      "--text-call-leave": "#dc3e42",
+      "--text-warning": "#4f3422",
+      "--text-success": "#1e6a49",
+      "--text-search-match": "#4f3422",
+      "--text-message-link": "#02468e",
+      "--text-link": "#0f0f0f",
+      "--text-navigation": "#404040",
+      "--text-message-own": "#ffffff",
+      "--text-message-link-own": "#ffffff",
+      "--text-metadata-own": "#ffffff",
+      "--text-inverse": "#ffffff",
+      "--text-on-prominent": "#ffffff",
+      "--text-on-accent": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-corner-count": "#ffffff",
+      "--text-categorical-purple": "#402060",
+      "--text-categorical-blue": "#113264",
+      "--text-categorical-green": "#193b2d",
+      "--text-categorical-amber": "#4f3422",
+    },
+    "light:touch": {
+      "--bg-app": "#f1f1f2",
+      "--surface-panel": "#ffffff",
+      "--surface-message": "#f3f3f4",
+      "--surface-composer": "#ffffff",
+      "--surface-message-own": "#dfecfe",
+      "--surface-inverse": "#191919",
+      "--affordance-prominent": "#000000",
+      "--affordance-accent-prominent": "#1475e1",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#ffee9c",
+      "--accent-4": "#dfecfe",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#264975",
+      "--accent-12": "#1e2f45",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#02468e",
+      "--text-standard": "#0f0f0f",
+      "--text-subtle": "#525252",
+      "--text-metadata": "#5f5f5f",
+      "--text-quiet-control": "#808080",
+      "--text-unavailable": "#959595",
+      "--text-disabled": "#959595",
+      "--text-danger": "#a9252c",
+      "--text-call-leave": "#dc3e42",
+      "--text-warning": "#4f3422",
+      "--text-success": "#1e6a49",
+      "--text-search-match": "#4f3422",
+      "--text-message-link": "#02468e",
+      "--text-link": "#0f0f0f",
+      "--text-navigation": "#404040",
+      "--text-message-own": "#1e2f45",
+      "--text-message-link-own": "#02468e",
+      "--text-metadata-own": "#5f5f5f",
+      "--text-inverse": "#ffffff",
+      "--text-on-prominent": "#ffffff",
+      "--text-on-accent": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-corner-count": "#ffffff",
+      "--text-categorical-purple": "#402060",
+      "--text-categorical-blue": "#113264",
+      "--text-categorical-green": "#193b2d",
+      "--text-categorical-amber": "#4f3422",
+    },
+    "dark:high": {
+      "--bg-app": "#101010",
+      "--surface-panel": "#1a1a1a",
+      "--surface-message": "#292929",
+      "--surface-composer": "#232323",
+      "--surface-message-own": "#1475e1",
+      "--surface-inverse": "#c7c7c7",
+      "--affordance-prominent": "#ffffff",
+      "--affordance-accent-prominent": "#1475e1",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#3f2700",
+      "--accent-4": "#212c3a",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#b1d1fa",
+      "--accent-12": "#e8f2fe",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#afd1fe",
+      "--text-standard": "#ffffff",
+      "--text-subtle": "#c7c7c7",
+      "--text-metadata": "#a4a4a4",
+      "--text-quiet-control": "#808080",
+      "--text-unavailable": "#595959",
+      "--text-disabled": "#595959",
+      "--text-danger": "#ffd1d9",
+      "--text-call-leave": "#ec5d5e",
+      "--text-warning": "#ffe7b3",
+      "--text-success": "#b1f1cb",
+      "--text-search-match": "#ffe7b3",
+      "--text-message-link": "#afd1fe",
+      "--text-link": "#ffffff",
+      "--text-navigation": "#c7c7c7",
+      "--text-message-own": "#ffffff",
+      "--text-message-link-own": "#ffffff",
+      "--text-metadata-own": "#ffffff",
+      "--text-inverse": "#000000",
+      "--text-on-prominent": "#000000",
+      "--text-on-accent": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-corner-count": "#ffffff",
+      "--text-categorical-purple": "#ecd9fa",
+      "--text-categorical-blue": "#c2e6ff",
+      "--text-categorical-green": "#b1f1cb",
+      "--text-categorical-amber": "#ffe7b3",
+    },
+    "dark:touch": {
+      "--bg-app": "#101010",
+      "--surface-panel": "#1a1a1a",
+      "--surface-message": "#292929",
+      "--surface-composer": "#232323",
+      "--surface-message-own": "#212c3a",
+      "--surface-inverse": "#c7c7c7",
+      "--affordance-prominent": "#ffffff",
+      "--affordance-accent-prominent": "#1475e1",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#3f2700",
+      "--accent-4": "#212c3a",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#b1d1fa",
+      "--accent-12": "#e8f2fe",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#afd1fe",
+      "--text-standard": "#ffffff",
+      "--text-subtle": "#c7c7c7",
+      "--text-metadata": "#a4a4a4",
+      "--text-quiet-control": "#808080",
+      "--text-unavailable": "#595959",
+      "--text-disabled": "#595959",
+      "--text-danger": "#ffd1d9",
+      "--text-call-leave": "#ec5d5e",
+      "--text-warning": "#ffe7b3",
+      "--text-success": "#b1f1cb",
+      "--text-search-match": "#ffe7b3",
+      "--text-message-link": "#afd1fe",
+      "--text-link": "#ffffff",
+      "--text-navigation": "#c7c7c7",
+      "--text-message-own": "#e8f2fe",
+      "--text-message-link-own": "#afd1fe",
+      "--text-metadata-own": "#a4a4a4",
+      "--text-inverse": "#000000",
+      "--text-on-prominent": "#000000",
+      "--text-on-accent": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-corner-count": "#ffffff",
+      "--text-categorical-purple": "#ecd9fa",
+      "--text-categorical-blue": "#c2e6ff",
+      "--text-categorical-green": "#b1f1cb",
+      "--text-categorical-amber": "#ffe7b3",
+    },
+  };
+
+  function applyPluginCss(
+    baseVars: Record<string, string>,
+    css: string,
+    mode: ColorMode,
+    level: "high" | "touch",
+  ): Record<string, string> {
+    const out = { ...baseVars };
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+    let match: RegExpExecArray | null;
+    while ((match = ruleRe.exec(clean)) !== null) {
+      const selectors = match[1].split(",").map((s) => s.trim());
+      const matches = selectors.some((sel) => {
+        if (sel.includes(" ")) return false;
+        if (!sel.includes(`[data-color-mode="${mode}"]`)) return false;
+        const levelMatch = sel.match(/\[data-color-level="([^"]+)"\]/);
+        if (levelMatch && levelMatch[1] !== level) return false;
+        return true;
+      });
+      if (!matches) continue;
+      for (const decl of match[2].split(";")) {
+        const colon = decl.indexOf(":");
+        if (colon === -1) continue;
+        const k = decl.slice(0, colon).trim();
+        const v = decl.slice(colon + 1).trim();
+        if (k.startsWith("--")) out[k] = v;
+      }
+    }
+    const resolved: Record<string, string> = {};
+    const resolve = (k: string, depth = 0): string => {
+      if (depth > 10) return out[k] ?? "";
+      const v = out[k] ?? "";
+      const vm = v.match(/^var\((--[a-zA-Z0-9_-]+)\)$/);
+      return vm ? resolve(vm[1], depth + 1) : v;
+    };
+    for (const k of Object.keys(out)) resolved[k] = resolve(k);
+    return resolved;
+  }
+
+  const bgs: Array<string | null> = [
+    null, "#808080", "#777777", "#6A6A6A", "#4A3728", "#241C16", "#000000", "#FF0000",
+    "#00AA00", "#1475E1", "#7A6245", "#FEFAEC", "#FAF3DF", "#96D8E8", "#FFFFFF", "#F5C518",
+  ];
+  const acs: Array<string | null> = [
+    null, "#96D8E8", "#F5C518", "#FFFFFF", "#808080", "#FEFAEC", "#FF0000", "#4A3728", "#000000",
+  ];
+  const textTokens = [
+    "--text-standard",
+    "--text-subtle",
+    "--text-metadata",
+    "--text-quiet-control",
+    "--text-unavailable",
+    "--text-disabled",
+    "--text-danger",
+    "--text-call-leave",
+    "--text-warning",
+    "--text-success",
+    "--text-search-match",
+    "--text-message-link",
+    "--text-link",
+    "--text-navigation",
+    "--text-categorical-purple",
+    "--text-categorical-blue",
+    "--text-categorical-green",
+    "--text-categorical-amber",
+  ];
+  const surfaceTokens = ["--bg-app", "--surface-panel", "--surface-message", "--surface-composer"];
+  const pairedTokens: ReadonlyArray<readonly [string, string]> = [
+    ["--text-message-own", "--surface-message-own"],
+    ["--text-message-link-own", "--surface-message-own"],
+    ["--text-metadata-own", "--surface-message-own"],
+    ["--text-inverse", "--surface-inverse"],
+    ["--text-on-prominent", "--affordance-prominent"],
+    ["--text-on-accent", "--affordance-accent-prominent"],
+    ["--text-sidebar-selected", "--surface-sidebar-selected"],
+    ["--text-corner-count", "--surface-corner-count"],
+    ["--text-search-match", "--surface-search-match"],
+  ];
+
+  for (const mode of ["light", "dark"] as const) {
+    for (const level of ["high", "touch"] as const) {
+      const base = BUZZ_BASELINES[`${mode}:${level}`];
+      for (const bg of bgs) {
+        for (const ac of acs) {
+          if (!bg && !ac) continue;
+          const cfg = createDefaultConfig();
+          cfg[mode].background = bg;
+          cfg[mode].accent = ac;
+          const css = buildThemeStylesheet(cfg);
+          const vars = applyPluginCss(base, css, mode, level);
+
+          const assertPair = (fgTok: string, bgTok: string) => {
+            const fg = vars[fgTok];
+            const bgc = vars[bgTok];
+            if (!fg?.startsWith("#") || !bgc?.startsWith("#")) return;
+            const ratio = contrastRatio(fg, bgc);
+            const baseRatio = contrastRatio(base[fgTok], base[bgTok]);
+            const threshold = Math.min(4.5, baseRatio - 0.01);
+            assert.ok(
+              ratio >= threshold,
+              `${mode}/${level} bg=${bg} ac=${ac} ${fgTok}(${fg}) on ${bgTok}(${bgc}) = ${ratio.toFixed(2)} < ${threshold.toFixed(2)}`,
+            );
+          };
+
+          for (const fgTok of textTokens) {
+            for (const bgTok of surfaceTokens) {
+              assertPair(fgTok, bgTok);
+            }
+          }
+          for (const [fgTok, bgTok] of pairedTokens) {
+            assertPair(fgTok, bgTok);
+          }
+
+          // Preview linkColor must match emitted --text-message-link exactly
+          const preview = resolveModePreview(cfg[mode], mode);
+          assert.equal(
+            preview.linkColor.toUpperCase(),
+            vars["--text-message-link"].toUpperCase(),
+            `${mode} bg=${bg} ac=${ac}: preview linkColor must match --text-message-link`,
+          );
+        }
+      }
+    }
+  }
+});
+
+// F2: Accent low-contrast warning fires even with Highlights collapsed and one-press fix clears it.
+test("F2: Accent row warns on low-contrast accent against background and one-press fix clears all following warnings", () => {
+  const cases: Array<{ mode: ColorMode; bg: string | null; accent: string }> = [
+    { mode: "light", bg: null, accent: "#96D8E8" },
+    { mode: "light", bg: "#FEFAEC", accent: "#F5C518" },
+    { mode: "dark", bg: "#241C16", accent: "#2A211A" },
+    { mode: "dark", bg: null, accent: "#181818" },
+  ];
+  for (const c of cases) {
+    const cfg = createDefaultConfig();
+    cfg[c.mode].background = c.bg;
+    cfg[c.mode].accent = c.accent;
+    const resolved = resolveModePreview(cfg[c.mode], c.mode);
+    assert.ok(
+      resolved.accentWarning,
+      `Expected accentWarning for ${c.mode} bg=${c.bg} accent=${c.accent}`,
+    );
+    assert.ok(resolved.accentWarning.ratio < 3.0);
+
+    // Picker accent check surfaces must produce the exact same worst-case ratio as accentWarning
+    const accentCheck = getAccentCheckSurfaces(resolved);
+    const pickerMin = Math.min(
+      ...accentCheck.map((s) => contrastRatio(c.accent, s)),
+    );
+    assert.ok(
+      Math.abs(pickerMin - resolved.accentWarning.ratio) < 0.001,
+      `Accent picker ratio (${pickerMin}) diverged from banner ratio (${resolved.accentWarning.ratio})`,
+    );
+
+    // Applying the one-press fix clears accentWarning and all following fill highlight warnings
+    cfg[c.mode].accent = resolved.accentWarning.suggestedHex;
+    const fixed = resolveModePreview(cfg[c.mode], c.mode);
+    assert.equal(fixed.accentWarning, null);
+    assert.equal(fixed.warnings.selectedRow, undefined);
+    assert.equal(fixed.warnings.ownMessages, undefined);
+    assert.equal(fixed.warnings.sendButton, undefined);
+    assert.equal(fixed.warnings.unreadBadges, undefined);
+  }
+});
+
+// AC #7, #10, F5 & F6: 32px min-height at 80% scale, Buzz ink parity, distinct dark presets, Reset Undo, and picker/row surface parity.
+test("AC7, AC10, F5 & F6: controls stay >= 32px at 80% scale, cobalt/magenta use white ink, dark presets are distinct, and Reset supports Undo", () => {
   assert.match(PLUGIN_UI_CSS, /min-width:\s*32px;/);
   assert.match(PLUGIN_UI_CSS, /min-height:\s*32px;/);
+  assert.match(PLUGIN_UI_CSS, /min-height:\s*max\([^;]+,\s*32px\);/);
   assert.match(PLUGIN_UI_CSS, /@container\s*\(max-width:/);
   assert.match(PLUGIN_UI_CSS, /\.bcc-preview-col\s*\{[^}]*order:\s*-1;/);
   assert.equal(HIGHLIGHTS.length, 5);
   assert.equal(HIGHLIGHT_KEYS.length, 5);
+
+  // F6: Buzz ink parity on stock cobalt (#1475E1) and magenta (#DF1E85) while keeping >= 4.5:1
+  assert.equal(bestInk("#1475E1"), "#FFFFFF");
+  assert.equal(bestInk("#DF1E85"), "#FFFFFF");
   assert.equal(bestInk("#FEFAEC"), "#000000");
   assert.equal(bestInk("#241C16"), "#FFFFFF");
+
+  // F6: All 6 Dark background presets must have distinct swatch colors
+  const darkPreviewHexes = new Set(BACKGROUND_PRESETS.dark.map((p) => p.previewHex.toUpperCase()));
+  assert.equal(darkPreviewHexes.size, BACKGROUND_PRESETS.dark.length);
+
+  // F6: Highlight picker surfaces match highlight warning surfaces exactly
+  const cfg = createDefaultConfig();
+  cfg.light.background = "#FEFAEC";
+  cfg.light.highlights.links = "#FAF3DF";
+  const resolved = resolveModePreview(cfg.light, "light");
+  assert.ok(resolved.warnings.links);
+  const linkCheck = getHighlightCheckSurfaces("links", resolved);
+  const pickerLinkMin = Math.min(
+    ...linkCheck.map((s) => contrastRatio("#FAF3DF", s)),
+  );
+  assert.ok(Math.abs(pickerLinkMin - resolved.warnings.links.ratio) < 0.001);
+
+  // F6: Store resetAll notifies reset listeners and returns previous snapshot for Undo
+  const store = createCustomColorsStore(createMemoryStorage());
+  store.setBackground("light", "#FEFAEC");
+  store.setAccent("dark", "#96D8E8");
+  let undoSnapshot: ReturnType<typeof store.snapshot> | null = null;
+  const unsub = store.subscribeReset((prev) => {
+    undoSnapshot = prev;
+  });
+  const returned = store.resetAll();
+  assert.equal(isAnyCustomized(store.snapshot()), false);
+  assert.ok(undoSnapshot);
+  assert.deepEqual(returned, undoSnapshot);
+  store.replaceAll(returned);
+  assert.equal(store.snapshot().light.background, "#FEFAEC");
+  assert.equal(store.snapshot().dark.accent, "#96D8E8");
+  unsub();
 });

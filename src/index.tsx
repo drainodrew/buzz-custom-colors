@@ -30,7 +30,14 @@ function readDocumentAccentHex(mode: ColorMode): string {
 export function apply(ctx: Context) {
   const React = ctx.react;
   const ui = ctx.reflect.get("ui") as
-    | { toast?: (options: { message: string }) => void }
+    | {
+        toast?: (options: {
+          message: string;
+          tone?: "info" | "success" | "error";
+          action?: { label: string; onClick: () => void };
+          duration?: number;
+        }) => (() => void) | undefined;
+      }
     | undefined;
   const host = ctx.reflect.get("host") as
     | { writeClipboardText?: (text: string) => Promise<void> }
@@ -42,6 +49,49 @@ export function apply(ctx: Context) {
       : null;
 
   const store = createCustomColorsStore(storage);
+
+  // Scoped fallback confirmation banner for hosts without ui.toast; cleaned up on disable.
+  let activeFallbackToast: HTMLElement | null = null;
+  let fallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearFallbackToast = () => {
+    if (fallbackToastTimer !== null) {
+      clearTimeout(fallbackToastTimer);
+      fallbackToastTimer = null;
+    }
+    if (activeFallbackToast) {
+      activeFallbackToast.remove();
+      activeFallbackToast = null;
+    }
+  };
+
+  const showFallbackToast = (message: string, undo?: () => void) => {
+    if (typeof document === "undefined" || !document.body) return;
+    clearFallbackToast();
+    const el = document.createElement("div");
+    el.className = "bcc-fallback-toast";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    const textSpan = document.createElement("span");
+    textSpan.textContent = message;
+    el.appendChild(textSpan);
+    if (undo) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bcc-fallback-toast-btn";
+      btn.textContent = "Undo";
+      btn.addEventListener("click", () => {
+        undo();
+        clearFallbackToast();
+      });
+      el.appendChild(btn);
+    }
+    document.body.appendChild(el);
+    activeFallbackToast = el;
+    fallbackToastTimer = setTimeout(clearFallbackToast, undo ? 8000 : 4000);
+  };
+
+  let syncThemeNow = () => {};
 
   // Manage live theme + UI stylesheets strictly inside ctx.effect so disabling
   // or removing the plugin leaves Buzz completely clean with zero leftovers.
@@ -63,36 +113,49 @@ export function apply(ctx: Context) {
 
     const themeStyle = ensureStyle(THEME_STYLE_ID);
     const syncTheme = () => {
-      themeStyle.textContent = buildThemeStylesheet(store.snapshot());
+      themeStyle.textContent = buildThemeStylesheet(store.snapshot(), {
+        light: readDocumentAccentHex("light"),
+        dark: readDocumentAccentHex("dark"),
+      });
     };
+    syncThemeNow = syncTheme;
     syncTheme();
     const unsubStore = store.subscribe(syncTheme);
 
     return () => {
       unsubStore();
+      syncThemeNow = () => {};
+      clearFallbackToast();
       themeStyle.remove();
       uiStyle.remove();
     };
   });
 
-  // Observe Buzz's active Light/Dark mode on document.documentElement.
+  // Observe Buzz's active Light/Dark mode and stock accent on document.documentElement.
   const hostModeListeners = new Set<() => void>();
   let currentHostMode: ColorMode = readDocumentColorMode();
+  let currentHostAccent: string =
+    typeof document !== "undefined" ? (document.documentElement.dataset.accent ?? "") : "";
 
   ctx.effect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
       return () => {};
     }
     const observer = new MutationObserver(() => {
-      const next = readDocumentColorMode();
-      if (next !== currentHostMode) {
-        currentHostMode = next;
+      const nextMode = readDocumentColorMode();
+      const nextAccent = document.documentElement.dataset.accent ?? "";
+      if (nextMode !== currentHostMode) {
+        currentHostMode = nextMode;
         for (const listener of hostModeListeners) listener();
+      }
+      if (nextAccent !== currentHostAccent) {
+        currentHostAccent = nextAccent;
+        syncThemeNow();
       }
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-color-mode", "class"],
+      attributeFilter: ["data-color-mode", "data-accent", "class"],
     });
     return () => observer.disconnect();
   });
@@ -128,8 +191,14 @@ export function apply(ctx: Context) {
     return null;
   };
 
-  const notify = (message: string) => {
-    ui?.toast?.({ message });
+  const notify = (message: string, undo?: () => void) => {
+    const dismiss = ui?.toast?.({
+      message,
+      tone: "success",
+      ...(undo ? { action: { label: "Undo", onClick: undo } } : {}),
+    });
+    if (typeof dismiss === "function") return;
+    showFallbackToast(message, undo);
   };
 
   const SettingsPanel = createSettingsPanel(React, {
@@ -156,17 +225,28 @@ export function apply(ctx: Context) {
     component: SettingsPanel,
   });
 
-  // Global keyboard recovery path (works even inside Settings or text inputs
-  // without needing to read the screen).
+  // Global keyboard recovery path (works from the message list, text fields,
+  // modals, and Settings without needing to read the screen). Registers Shift+0
+  // character aliases because Shift turns 0 into ")" on US layouts, plus Option
+  // aliases for macOS compatibility.
   ctx.shortcuts.register({
     id: "reset-colors",
     title: "Reset custom colors to Buzz defaults",
-    binding: { key: "0", mod: true, shift: true, alt: true },
+    binding: [
+      { key: "0", mod: true, shift: true },
+      { key: ")", mod: true, shift: true },
+      { key: "0", mod: true, shift: true, alt: true },
+      { key: ")", mod: true, shift: true, alt: true },
+      { key: "‚", mod: true, shift: true, alt: true },
+      { key: "º", mod: true, shift: true, alt: true },
+    ],
     allowInEditable: true,
     allowInModal: true,
     run: () => {
-      store.resetAll();
-      notify("Reset to Buzz colors");
+      const previous = store.resetAll();
+      notify("Restored Buzz default colors", () => {
+        store.replaceAll(previous);
+      });
     },
   });
 }

@@ -219,9 +219,15 @@ function contrastRatio(hexA, hexB) {
 function formatContrast(ratio) {
 	return `${(Math.floor(ratio * 10) / 10).toFixed(1)} to 1`;
 }
-/** Always returns #000000 or #FFFFFF with WCAG contrast >= 4.58:1 against any color. */
+/**
+* Always returns #000000 or #FFFFFF with WCAG contrast >= 4.5:1 against any color.
+* Prefers #FFFFFF whenever white already meets WCAG AA (>= 4.5:1), matching Buzz's
+* own cobalt (#1475E1) and magenta (#DF1E85) white-ink treatment.
+*/
 function bestInk(bgHex) {
-	return contrastRatio(bgHex, "#000000") >= contrastRatio(bgHex, "#FFFFFF") ? BLACK : WHITE;
+	const whiteRatio = contrastRatio(bgHex, WHITE);
+	if (whiteRatio >= 4.5) return WHITE;
+	return contrastRatio(bgHex, "#000000") >= whiteRatio ? BLACK : WHITE;
 }
 function mixHex(hexA, hexB, weightB) {
 	const t = clamp(weightB, 0, 1);
@@ -237,7 +243,7 @@ function mixHex(hexA, hexB, weightB) {
 * Finds a softer ink shifted from primaryInk toward the surface hue while keeping
 * WCAG contrast >= minRatio against ALL provided surfaces.
 */
-function deriveReadableInk(surfaces, primaryInk, desiredSoftness, minRatio = 4.6) {
+function deriveReadableInk(surfaces, primaryInk, desiredSoftness, minRatio = 4.55) {
 	const targetSurface = surfaces[0] ?? (primaryInk === "#000000" ? "#FFFFFF" : "#000000");
 	const allPass = (candidate) => surfaces.every((s) => contrastRatio(candidate, s) >= minRatio);
 	if (!allPass(primaryInk)) return primaryInk;
@@ -281,14 +287,15 @@ function ensureSurfaceContrast(surfaceHex, primaryInk, minRatio = 4.6) {
 	});
 }
 /**
-* Derives a link color in the accent's hue that meets >= minRatio on every
-* provided surface.
+* Derives a colored semantic ink (danger, success, warning, link, categorical)
+* in the seed color's OKLCH hue that meets >= minRatio against ALL provided
+* surfaces. If full chroma cannot hit minRatio on every surface, smoothly
+* blends toward primaryInk so hue stays recognizable without ever failing AA.
 */
-function deriveReadableLinkColor(accentHex, surfaces, minRatio = 4.6) {
+function deriveReadableColoredInk(seedHex, surfaces, primaryInk, minRatio = 4.55) {
 	const allPass = (candidate) => surfaces.every((s) => contrastRatio(candidate, s) >= minRatio);
-	if (allPass(accentHex)) return accentHex;
-	const base = hexToOklch(accentHex);
-	const primaryInk = bestInk(surfaces[0] ?? "#FFFFFF");
+	if (allPass(seedHex)) return seedHex.toUpperCase();
+	const base = hexToOklch(seedHex);
 	const goDarker = primaryInk === BLACK;
 	let lo = goDarker ? 0 : base.l;
 	let hi = goDarker ? base.l : 1;
@@ -307,17 +314,44 @@ function deriveReadableLinkColor(accentHex, surfaces, minRatio = 4.6) {
 		} else if (goDarker) hi = mid;
 		else lo = mid;
 	}
-	return found ?? primaryInk;
+	if (found) return found;
+	const extremeHue = oklchToHex({
+		l: goDarker ? .14 : .92,
+		c: base.c * .85,
+		h: base.h
+	});
+	if (!allPass(primaryInk)) return primaryInk;
+	let mLo = 0;
+	let mHi = 1;
+	let blended = primaryInk;
+	for (let i = 0; i < 18; i++) {
+		const mid = (mLo + mHi) / 2;
+		const cand = mixHex(extremeHue, primaryInk, mid);
+		if (allPass(cand)) {
+			blended = cand;
+			mHi = mid;
+		} else mLo = mid;
+	}
+	return blended;
 }
 /**
-* Given a highlight color that is too close to its surface, returns a clearer
-* shade in the same OKLCH hue with contrast >= targetRatio.
+* Derives a link color in the accent's hue that meets >= minRatio on every
+* provided surface.
 */
-function suggestClearerShade(highlightHex, surfaceHex, targetRatio) {
-	if (contrastRatio(highlightHex, surfaceHex) >= targetRatio) return highlightHex;
+function deriveReadableLinkColor(accentHex, surfaces, minRatio = 4.55) {
+	return deriveReadableColoredInk(accentHex, surfaces, bestInk(surfaces[0] ?? "#FFFFFF"), minRatio);
+}
+/**
+* Given a highlight color that is too close to its surface(s), returns a clearer
+* shade in the same OKLCH hue with contrast >= targetRatio against every surface.
+*/
+function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio) {
+	const list = surfaces.length > 0 ? surfaces : [WHITE];
+	const allPass = (cand) => list.every((s) => contrastRatio(cand, s) >= targetRatio);
+	if (allPass(highlightHex)) return highlightHex.toUpperCase();
 	const base = hexToOklch(highlightHex);
-	const surfaceOklch = hexToOklch(surfaceHex);
-	const primaryInk = bestInk(surfaceHex);
+	const surfaceOklch = hexToOklch(list[0]);
+	const primaryInk = bestInk(list[0]);
 	const preferLighter = primaryInk === WHITE;
 	const searchDirection = (lighter) => {
 		let lo = lighter ? Math.max(base.l, surfaceOklch.l) : 0;
@@ -330,7 +364,7 @@ function suggestClearerShade(highlightHex, surfaceHex, targetRatio) {
 				c: base.c,
 				h: base.h
 			});
-			if (contrastRatio(cand, surfaceHex) >= targetRatio) {
+			if (allPass(cand)) {
 				best = cand;
 				if (lighter) hi = mid;
 				else lo = mid;
@@ -343,7 +377,7 @@ function suggestClearerShade(highlightHex, surfaceHex, targetRatio) {
 	if (first) return first;
 	const second = searchDirection(!preferLighter);
 	if (second) return second;
-	return primaryInk;
+	return deriveReadableColoredInk(highlightHex, list, primaryInk, targetRatio);
 }
 /** Generates a 12-step OKLCH accent ramp compatible with Buzz's tokens.css contract. */
 function generateAccentRamp(seedHex, mode, surfaceHex) {
@@ -410,7 +444,7 @@ function generateAccentRamp(seedHex, mode, surfaceHex) {
 		h: hue
 	}), [steps1to8[0], steps1to8[3]], 7);
 	const ink = bestInk(step9);
-	const link = deriveReadableLinkColor(step9, [surfaceHex ?? (isLight ? "#FFFFFF" : "#1A1A1A")], 4.6);
+	const link = deriveReadableLinkColor(step9, [surfaceHex ?? (isLight ? "#FFFFFF" : "#1A1A1A")], 4.55);
 	return {
 		steps: [
 			steps1to8[0],
@@ -436,8 +470,8 @@ function generateAccentRamp(seedHex, mode, surfaceHex) {
 }
 /**
 * Generates a cohesive Buzz surface and readable text ladder from any chosen
-* background hex. Every surface guarantees >= 4.5:1 body text contrast with
-* primaryInk, subtle text, and metadata text.
+* background hex. Every surface guarantees >= 4.5:1 contrast with primaryInk,
+* subtle text, metadata text, and all semantic status/categorical text tokens.
 */
 function generateBackgroundLadder(bgHex, _mode) {
 	const bgApp = bgHex.toUpperCase();
@@ -461,6 +495,11 @@ function generateBackgroundLadder(bgHex, _mode) {
 	const surfaceMessageRaised = isDarkSurface ? step(.125, .72) : surfaceMessage;
 	const surfaceMessageRaisedHover = isDarkSurface ? step(.148, .72) : surfaceMessageHover;
 	const surfaceSheetCard = mixHex(surfaceMessage, surfacePanel, .5);
+	const surfaceSearchMatch = ensureSurfaceContrast(oklchToHex({
+		l: isDarkSurface ? clamp(base.l + .14, .18, .42) : clamp(base.l - .05, .78, .95),
+		c: .08,
+		h: 82
+	}), primaryInk, 4.6);
 	const borderStandard = oklchToHex({
 		l: clamp(base.l + (isDarkSurface ? .14 : -.11), .12, .88),
 		c: base.c * .55,
@@ -504,6 +543,10 @@ function generateBackgroundLadder(bgHex, _mode) {
 	];
 	const textStandard = primaryInk;
 	const textInverse = primaryInk === "#000000" ? WHITE : BLACK;
+	const textSubtle = deriveReadableInk(allBodySurfaces, primaryInk, .24, 4.55);
+	const textMetadata = deriveReadableInk(allBodySurfaces, primaryInk, .34, 4.55);
+	const textQuietControl = deriveReadableInk(allBodySurfaces, primaryInk, .38, 4.55);
+	const textUnavailable = deriveReadableInk(allBodySurfaces, primaryInk, .48, 3.05);
 	return {
 		bgApp,
 		surfaceBase: bgApp,
@@ -517,6 +560,7 @@ function generateBackgroundLadder(bgHex, _mode) {
 		surfaceMessageHover,
 		surfaceMessageRaised,
 		surfaceMessageRaisedHover,
+		surfaceSearchMatch,
 		borderStandard,
 		borderMessageThread,
 		borderProminent,
@@ -533,13 +577,21 @@ function generateBackgroundLadder(bgHex, _mode) {
 		affordanceFloatingControlHover,
 		affordanceFloatingControlPressed,
 		textStandard,
-		textSubtle: deriveReadableInk(allBodySurfaces, primaryInk, .24, 4.6),
-		textMetadata: deriveReadableInk(allBodySurfaces, primaryInk, .34, 4.6),
-		textNavigation: deriveReadableInk([
-			bgApp,
-			surfacePanel,
-			affordanceRowHover
-		], primaryInk, .16, 4.6),
+		textSubtle,
+		textMetadata,
+		textQuietControl,
+		textUnavailable,
+		textDisabled: textUnavailable,
+		textDanger: deriveReadableColoredInk(isDarkSurface ? "#FFD1D9" : "#641723", allBodySurfaces, primaryInk, 4.55),
+		textCallLeave: deriveReadableColoredInk(isDarkSurface ? "#FF9592" : "#B91C1C", allBodySurfaces, primaryInk, 4.55),
+		textWarning: deriveReadableColoredInk(isDarkSurface ? "#FFE7B3" : "#4F3422", allBodySurfaces, primaryInk, 4.55),
+		textSuccess: deriveReadableColoredInk(isDarkSurface ? "#B1F1CB" : "#193B2D", allBodySurfaces, primaryInk, 4.55),
+		textSearchMatch: deriveReadableColoredInk(isDarkSurface ? "#FFE7B3" : "#4F3422", [...allBodySurfaces, surfaceSearchMatch], primaryInk, 4.55),
+		textCategoricalPurple: deriveReadableColoredInk(isDarkSurface ? "#ECD9FA" : "#402060", allBodySurfaces, primaryInk, 4.55),
+		textCategoricalBlue: deriveReadableColoredInk(isDarkSurface ? "#C2E6FF" : "#113264", allBodySurfaces, primaryInk, 4.55),
+		textCategoricalGreen: deriveReadableColoredInk(isDarkSurface ? "#B1F1CB" : "#193B2D", allBodySurfaces, primaryInk, 4.55),
+		textCategoricalAmber: deriveReadableColoredInk(isDarkSurface ? "#FFE7B3" : "#4F3422", allBodySurfaces, primaryInk, 4.55),
+		textNavigation: deriveReadableInk([...allBodySurfaces, affordanceRowHover], primaryInk, .16, 4.55),
 		textNavigationUnread: primaryInk,
 		textInverse,
 		textureDotsColor: mixHex(bgApp, isDarkSurface ? WHITE : BLACK, .06),
@@ -552,8 +604,15 @@ function getEyeDropper() {
 	const ctor = window.EyeDropper;
 	return typeof ctor === "function" ? ctor : null;
 }
+function getFocusableElements(container) {
+	const nodes = container.querySelectorAll("button:not([disabled]), input:not([disabled]):not([type=\"hidden\"]), [tabindex]:not([tabindex=\"-1\"])");
+	return Array.from(nodes).filter((el) => {
+		const style = window.getComputedStyle(el);
+		return style.visibility !== "hidden" && style.display !== "none";
+	});
+}
 function createPickerPopover(React) {
-	return function PickerPopover({ label, value, anchorEl, recent, surfaceForWarning, canFollowAccent, onFollowAccent, onChange, onClose }) {
+	return function PickerPopover({ label, value, anchorEl, recent, surfaceForWarning, canFollowAccent, onFollowAccent, onChange, onCommitRecent, onClose }) {
 		const popoverRef = React.useRef(null);
 		const shadeRef = React.useRef(null);
 		const hueRef = React.useRef(null);
@@ -565,6 +624,20 @@ function createPickerPopover(React) {
 			left: 80
 		});
 		const lastAppliedRef = React.useRef(value.toUpperCase());
+		const initialValueRef = React.useRef(value.toUpperCase());
+		const pendingRecentRef = React.useRef(null);
+		const flushRecent = React.useCallback(() => {
+			const pending = pendingRecentRef.current;
+			if (pending && pending !== initialValueRef.current) {
+				onCommitRecent?.(pending);
+				initialValueRef.current = pending;
+			}
+			pendingRecentRef.current = null;
+		}, [onCommitRecent]);
+		const handleClose = React.useCallback(() => {
+			flushRecent();
+			onClose();
+		}, [flushRecent, onClose]);
 		React.useEffect(() => {
 			const upper = value.toUpperCase();
 			if (upper !== lastAppliedRef.current) {
@@ -612,7 +685,25 @@ function createPickerPopover(React) {
 				if (event.key === "Escape") {
 					event.preventDefault();
 					event.stopPropagation();
-					onClose();
+					handleClose();
+					return;
+				}
+				if (event.key === "Tab" && popoverRef.current) {
+					const focusables = getFocusableElements(popoverRef.current);
+					if (focusables.length === 0) return;
+					const first = focusables[0];
+					const last = focusables[focusables.length - 1];
+					const active = document.activeElement;
+					if (!active || !popoverRef.current.contains(active)) {
+						event.preventDefault();
+						first.focus();
+					} else if (event.shiftKey && active === first) {
+						event.preventDefault();
+						last.focus();
+					} else if (!event.shiftKey && active === last) {
+						event.preventDefault();
+						first.focus();
+					}
 				}
 			};
 			const onPointerDown = (event) => {
@@ -620,7 +711,7 @@ function createPickerPopover(React) {
 				if (!target) return;
 				if (popoverRef.current?.contains(target)) return;
 				if (anchorEl?.contains(target)) return;
-				onClose();
+				handleClose();
 			};
 			document.addEventListener("keydown", onKeyDown, true);
 			document.addEventListener("pointerdown", onPointerDown, true);
@@ -628,11 +719,11 @@ function createPickerPopover(React) {
 				document.removeEventListener("keydown", onKeyDown, true);
 				document.removeEventListener("pointerdown", onPointerDown, true);
 			};
-		}, [anchorEl, onClose]);
+		}, [anchorEl, handleClose]);
 		React.useEffect(() => {
 			shadeRef.current?.focus();
 		}, []);
-		const applyHsv = React.useCallback((next, commitRecent = false) => {
+		const applyHsv = React.useCallback((next, commitRecentNow = false) => {
 			const clamped = {
 				h: (next.h % 360 + 360) % 360,
 				s: clamp(next.s, 0, 1),
@@ -640,10 +731,12 @@ function createPickerPopover(React) {
 			};
 			const hex = hsvToHex(clamped);
 			lastAppliedRef.current = hex;
+			pendingRecentRef.current = commitRecentNow ? null : hex;
+			if (commitRecentNow) initialValueRef.current = hex;
 			setHsv(clamped);
 			setHexText(hex);
 			setHexError(null);
-			onChange(hex, commitRecent);
+			onChange(hex, commitRecentNow);
 		}, [onChange]);
 		const updateShadeFromPointer = (clientX, clientY, commit) => {
 			const el = shadeRef.current;
@@ -677,39 +770,39 @@ function createPickerPopover(React) {
 				applyHsv({
 					...hsv,
 					s: hsv.s + step
-				}, true);
+				}, false);
 			} else if (event.key === "ArrowLeft") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					s: hsv.s - step
-				}, true);
+				}, false);
 			} else if (event.key === "ArrowUp") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					v: hsv.v + step
-				}, true);
+				}, false);
 			} else if (event.key === "ArrowDown") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					v: hsv.v - step
-				}, true);
+				}, false);
 			} else if (event.key === "Home") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					s: 0,
 					v: 1
-				}, true);
+				}, false);
 			} else if (event.key === "End") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					s: 1,
 					v: 0
-				}, true);
+				}, false);
 			}
 		};
 		const handleHueKeyDown = (event) => {
@@ -719,40 +812,42 @@ function createPickerPopover(React) {
 				applyHsv({
 					...hsv,
 					h: (hsv.h + step) % 360
-				}, true);
+				}, false);
 			} else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					h: (hsv.h - step + 360) % 360
-				}, true);
+				}, false);
 			} else if (event.key === "Home") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					h: 0
-				}, true);
+				}, false);
 			} else if (event.key === "End") {
 				event.preventDefault();
 				applyHsv({
 					...hsv,
 					h: 359
-				}, true);
+				}, false);
 			}
 		};
-		const commitHexText = (raw, showErrorIfIncomplete) => {
+		const commitHexText = (raw, showErrorIfIncomplete, commitRecentNow = false) => {
 			setHexText(raw);
 			const parsed = parseHex(raw);
 			if (parsed.ok) {
 				setHexError(null);
 				const nextHsv = hexToHsv(parsed.hex);
 				lastAppliedRef.current = parsed.hex;
+				pendingRecentRef.current = commitRecentNow ? null : parsed.hex;
+				if (commitRecentNow) initialValueRef.current = parsed.hex;
 				setHsv((prev) => ({
 					h: nextHsv.s < .005 ? prev.h : nextHsv.h,
 					s: nextHsv.s,
 					v: nextHsv.v
 				}));
-				onChange(parsed.hex, true);
+				onChange(parsed.hex, commitRecentNow);
 				return;
 			}
 			if (showErrorIfIncomplete) setHexError(parsed.error);
@@ -767,7 +862,7 @@ function createPickerPopover(React) {
 			if (!EyeDropper) return;
 			try {
 				const parsed = parseHex((await new EyeDropper().open()).sRGBHex);
-				if (parsed.ok) commitHexText(parsed.hex, true);
+				if (parsed.ok) commitHexText(parsed.hex, true, true);
 			} catch {}
 		};
 		const pureHueHex = hsvToHex({
@@ -779,13 +874,14 @@ function createPickerPopover(React) {
 		const ink = bestInk(activeHex);
 		const inkLabel = ink === "#000000" ? "Black text" : "White text";
 		const textRatio = contrastRatio(activeHex, ink);
-		const highlightRatio = surfaceForWarning ? contrastRatio(activeHex, surfaceForWarning.hex) : null;
+		const highlightRatio = surfaceForWarning && surfaceForWarning.surfaces.length > 0 ? Math.min(...surfaceForWarning.surfaces.map((surface) => contrastRatio(activeHex, surface))) : null;
 		const isLowHighlight = surfaceForWarning !== void 0 && highlightRatio !== null && highlightRatio < surfaceForWarning.minContrast;
 		const hasEyeDropper = getEyeDropper() !== null;
 		return /* @__PURE__ */ React.createElement("div", {
 			ref: popoverRef,
 			className: "bcc-popover",
 			role: "dialog",
+			"aria-modal": "true",
 			"aria-label": `Choose ${label}`,
 			style: {
 				top: `${pos.top}px`,
@@ -867,19 +963,19 @@ function createPickerPopover(React) {
 			"aria-invalid": hexError ? true : void 0,
 			"aria-describedby": hexError ? "bcc-hex-error-msg" : void 0,
 			placeholder: "#1475E1",
-			onChange: (event) => commitHexText(event.target.value, false),
+			onChange: (event) => commitHexText(event.target.value, false, false),
 			onPaste: (event) => {
 				const pasted = event.clipboardData?.getData("text");
 				if (typeof pasted === "string") {
 					event.preventDefault();
-					commitHexText(pasted, true);
+					commitHexText(pasted, true, true);
 				}
 			},
-			onBlur: () => commitHexText(hexText, true),
+			onBlur: () => commitHexText(hexText, true, false),
 			onKeyDown: (event) => {
 				if (event.key === "Enter") {
 					event.preventDefault();
-					commitHexText(hexText, true);
+					commitHexText(hexText, true, true);
 				}
 			}
 		})), hasEyeDropper ? /* @__PURE__ */ React.createElement("button", {
@@ -917,7 +1013,7 @@ function createPickerPopover(React) {
 			className: "bcc-native-color-input",
 			value: activeHex,
 			"aria-label": "Open system color picker",
-			onChange: (event) => commitHexText(event.target.value, true)
+			onChange: (event) => commitHexText(event.target.value, true, false)
 		}))), hexError && /* @__PURE__ */ React.createElement("p", {
 			id: "bcc-hex-error-msg",
 			className: "bcc-hex-error",
@@ -929,7 +1025,7 @@ function createPickerPopover(React) {
 			style: { backgroundColor: hex },
 			"aria-label": `Use recent color ${hex}`,
 			title: hex,
-			onClick: () => commitHexText(hex, true)
+			onClick: () => commitHexText(hex, true, true)
 		})))), /* @__PURE__ */ React.createElement("div", { className: "bcc-popover-footer" }, /* @__PURE__ */ React.createElement("span", { className: "bcc-contrast-line" }, isLowHighlight && highlightRatio !== null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", {
 			"aria-hidden": "true",
 			style: {
@@ -1096,7 +1192,7 @@ var BUZZ_STOCK = {
 /**
 * Background presets sourced directly from Buzz's own tokens.css ramps:
 * Light: Default + step 3 of bee, magenta, iris, cobalt, jade.
-* Dark: Default + step 2 of bee, magenta, iris, cobalt, jade.
+* Dark: Default + step 4 of bee, magenta, iris, cobalt, jade (distinct at swatch size).
 */
 var BACKGROUND_PRESETS = {
 	light: [
@@ -1147,32 +1243,32 @@ var BACKGROUND_PRESETS = {
 		{
 			id: "bee",
 			label: "Warm dark",
-			hex: "#171511",
-			previewHex: "#171511"
+			hex: "#312B1C",
+			previewHex: "#312B1C"
 		},
 		{
 			id: "magenta",
 			label: "Plum dark",
-			hex: "#191415",
-			previewHex: "#191415"
+			hex: "#38252C",
+			previewHex: "#38252C"
 		},
 		{
 			id: "iris",
 			label: "Indigo dark",
-			hex: "#14151A",
-			previewHex: "#14151A"
+			hex: "#272A3C",
+			previewHex: "#272A3C"
 		},
 		{
 			id: "cobalt",
 			label: "Navy dark",
-			hex: "#131519",
-			previewHex: "#131519"
+			hex: "#212C3A",
+			previewHex: "#212C3A"
 		},
 		{
 			id: "jade",
 			label: "Pine dark",
-			hex: "#121715",
-			previewHex: "#121715"
+			hex: "#1E3029",
+			previewHex: "#1E3029"
 		}
 	]
 };
@@ -1567,6 +1663,31 @@ function parseCopiedColors(rawText, existingRecent = []) {
 	};
 }
 /**
+* Returns the exact set of surfaces a highlight role is evaluated against,
+* shared between SettingsPanel warnings and PickerPopover live contrast status.
+*/
+function getHighlightCheckSurfaces(key, resolved) {
+	if (key === "links") return [
+		resolved.surfacePanel,
+		resolved.surfaceMessage,
+		resolved.bgApp
+	];
+	if (key === "ownMessages") return [resolved.surfacePanel];
+	if (key === "sendButton") return [resolved.surfaceComposer];
+	return [resolved.bgApp];
+}
+/**
+* Returns the surfaces evaluated for an accent color (covering the fill
+* highlights that follow the accent: selected row, own bubble, Send, unread badge).
+*/
+function getAccentCheckSurfaces(resolved) {
+	return [
+		resolved.bgApp,
+		resolved.surfacePanel,
+		resolved.surfaceComposer
+	];
+}
+/**
 * Resolves the concrete preview colors and contrast warnings for a mode
 * (using stock Buzz values for any slot that has not been customized).
 */
@@ -1588,14 +1709,19 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 	const ownMessageText = bestInk(ownMessageFill);
 	const sendButtonFill = palette.highlights.sendButton ?? accentHex;
 	const sendButtonText = bestInk(sendButtonFill);
-	const linkColor = palette.highlights.links ? palette.highlights.links : deriveReadableLinkColor(accentRamp.steps[8], [surfacePanel, surfaceMessage], 4.6);
-	const unreadBadgeFill = palette.highlights.unreadBadges ?? accentHex;
-	const unreadBadgeText = bestInk(unreadBadgeFill);
-	const warnings = {};
-	const surfacesByRole = {
+	const linkColor = palette.highlights.links ? palette.highlights.links : deriveReadableLinkColor(accentRamp.steps[8], [
 		bgApp,
 		surfacePanel,
+		surfaceMessage,
 		surfaceComposer
+	], 4.55);
+	const unreadBadgeFill = palette.highlights.unreadBadges ?? accentHex;
+	const unreadBadgeText = bestInk(unreadBadgeFill);
+	const surfaceRef = {
+		bgApp,
+		surfacePanel,
+		surfaceComposer,
+		surfaceMessage
 	};
 	const effectiveByKey = {
 		selectedRow: selectedRowFill,
@@ -1604,16 +1730,22 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 		links: linkColor,
 		unreadBadges: unreadBadgeFill
 	};
+	const warnings = {};
 	for (const def of HIGHLIGHTS) {
 		const currentHex = effectiveByKey[def.key];
-		const surfaceHex = surfacesByRole[def.surfaceRole];
-		const ratio = contrastRatio(currentHex, surfaceHex);
-		const secondaryRatio = def.key === "links" ? contrastRatio(currentHex, surfaceMessage) : ratio;
-		const bindingRatio = Math.min(ratio, secondaryRatio);
-		const bindingSurface = def.key === "links" && secondaryRatio < ratio ? surfaceMessage : surfaceHex;
+		const checkSurfaces = getHighlightCheckSurfaces(def.key, surfaceRef);
+		let bindingRatio = Infinity;
+		let bindingSurface = checkSurfaces[0];
+		for (const s of checkSurfaces) {
+			const r = contrastRatio(currentHex, s);
+			if (r < bindingRatio) {
+				bindingRatio = r;
+				bindingSurface = s;
+			}
+		}
 		if (bindingRatio < def.minContrast) {
-			let suggested = suggestClearerShade(currentHex, bindingSurface, def.key === "links" ? 4.6 : 3.5);
-			if (def.key === "links" && contrastRatio(suggested, surfacePanel) < 4.5) suggested = deriveReadableLinkColor(currentHex, [surfacePanel, surfaceMessage], 4.6);
+			const target = def.key === "links" ? 4.6 : 3.5;
+			const suggested = def.key === "links" ? deriveReadableLinkColor(currentHex, checkSurfaces, 4.6) : suggestClearerShadeMulti(currentHex, checkSurfaces, target);
 			warnings[def.key] = {
 				key: def.key,
 				ratio: bindingRatio,
@@ -1623,6 +1755,35 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 				suggestedHex: suggested
 			};
 		}
+	}
+	const accentFollowingFillKeys = [
+		"selectedRow",
+		"ownMessages",
+		"sendButton",
+		"unreadBadges"
+	].filter((key) => palette.highlights[key] === null);
+	let accentWarning = null;
+	const affectedFollowing = accentFollowingFillKeys.filter((k) => warnings[k] !== void 0);
+	if (affectedFollowing.length > 0) {
+		let worstRatio = Infinity;
+		let worstSurface = bgApp;
+		const surfacesToClear = [];
+		for (const key of accentFollowingFillKeys) for (const s of getHighlightCheckSurfaces(key, surfaceRef)) {
+			if (!surfacesToClear.includes(s)) surfacesToClear.push(s);
+			const r = contrastRatio(accentHex, s);
+			if (r < worstRatio) {
+				worstRatio = r;
+				worstSurface = s;
+			}
+		}
+		if (worstRatio < 3) accentWarning = {
+			ratio: worstRatio,
+			minRatio: 3,
+			surfaceHex: worstSurface,
+			currentHex: accentHex,
+			suggestedHex: suggestClearerShadeMulti(accentHex, surfacesToClear, 3.5),
+			affectedKeys: affectedFollowing
+		};
 	}
 	return {
 		bgApp,
@@ -1642,6 +1803,7 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 		linkColor,
 		unreadBadgeFill,
 		unreadBadgeText,
+		accentWarning,
 		warnings
 	};
 }
@@ -1654,6 +1816,7 @@ function createCustomColorsStore(storage) {
 		state = createDefaultConfig();
 	}
 	const listeners = /* @__PURE__ */ new Set();
+	const resetListeners = /* @__PURE__ */ new Set();
 	const persist = (next) => {
 		state = next;
 		if (storage) try {
@@ -1677,6 +1840,12 @@ function createCustomColorsStore(storage) {
 			listeners.add(listener);
 			return () => {
 				listeners.delete(listener);
+			};
+		},
+		subscribeReset: (listener) => {
+			resetListeners.add(listener);
+			return () => {
+				resetListeners.delete(listener);
 			};
 		},
 		setBackground: (mode, hex, record = false) => {
@@ -1721,10 +1890,13 @@ function createCustomColorsStore(storage) {
 			persist(sanitizeConfig(next));
 		},
 		resetAll: () => {
+			const previous = state;
 			persist({
 				...createDefaultConfig(),
 				recent: state.recent
 			});
+			if (isAnyCustomized(previous)) for (const listener of resetListeners) listener(previous);
+			return previous;
 		}
 	};
 }
@@ -1749,7 +1921,19 @@ function createSettingsPanel(React, deps) {
 		const [status, setStatus] = React.useState(null);
 		const bgSwatchesRef = React.useRef([]);
 		const accentSwatchesRef = React.useRef([]);
+		const highlightButtonsRef = React.useRef({});
 		const pasteInputRef = React.useRef(null);
+		React.useEffect(() => {
+			return deps.store.subscribeReset((previous) => {
+				setPickerTarget(null);
+				setPickerAnchor(null);
+				setStatus({
+					text: "Restored Buzz default colors.",
+					isError: false,
+					undoConfig: previous
+				});
+			});
+		}, []);
 		const bgPresets = BACKGROUND_PRESETS[editMode];
 		const accentPresets = ACCENT_PRESETS[editMode];
 		const hostAccentHex = deps.getHostAccentHex(editMode);
@@ -1825,14 +2009,14 @@ function createSettingsPanel(React, deps) {
 			setTimeout(() => pasteInputRef.current?.focus(), 0);
 		};
 		const handleReset = () => {
-			deps.store.resetAll();
-			setPickerTarget(null);
-			setPickerAnchor(null);
-			setStatus({
-				text: "Restored Buzz default colors.",
-				isError: false
+			const previous = deps.store.resetAll();
+			deps.notify?.("Restored Buzz default colors", () => {
+				deps.store.replaceAll(previous);
+				setStatus({
+					text: "Restored your previous colors.",
+					isError: false
+				});
 			});
-			deps.notify?.("Reset to Buzz colors");
 		};
 		let pickerValue = resolved.bgApp;
 		let pickerLabel = "Background color";
@@ -1847,6 +2031,10 @@ function createSettingsPanel(React, deps) {
 		} else if (pickerTarget?.kind === "accent") {
 			pickerValue = palette.accent ?? resolved.accentHex;
 			pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} accent color`;
+			pickerSurfaceForWarning = {
+				surfaces: getAccentCheckSurfaces(resolved),
+				minContrast: 3
+			};
 			pickerOnChange = (hex, commit) => deps.store.setAccent(editMode, hex, commit);
 		} else if (pickerTarget?.kind === "highlight") {
 			const def = HIGHLIGHTS.find((h) => h.key === pickerTarget.key);
@@ -1854,7 +2042,7 @@ function createSettingsPanel(React, deps) {
 			pickerValue = currentOverride ?? (def.key === "links" ? resolved.linkColor : resolved.accentHex);
 			pickerLabel = `${def.label} color`;
 			pickerSurfaceForWarning = {
-				hex: def.surfaceRole === "bgApp" ? resolved.bgApp : def.surfaceRole === "surfaceComposer" ? resolved.surfaceComposer : resolved.surfacePanel,
+				surfaces: getHighlightCheckSurfaces(def.key, resolved),
 				minContrast: def.minContrast
 			};
 			pickerCanFollowAccent = currentOverride !== null;
@@ -1991,7 +2179,22 @@ function createSettingsPanel(React, deps) {
 		}, accentIsCustom && palette.accent ? /* @__PURE__ */ React.createElement("span", {
 			className: "bcc-swatch-inner",
 			style: { backgroundColor: palette.accent }
-		}) : /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "+")))), /* @__PURE__ */ React.createElement("div", { className: "bcc-section" }, /* @__PURE__ */ React.createElement("div", { className: "bcc-section-head" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h3", { className: "bcc-section-label" }, "Highlights"), /* @__PURE__ */ React.createElement("p", { className: "bcc-section-hint" }, highlightsOpen ? "Numbers match the preview." : "Give any of five places its own color.")), !highlightsOpen ? /* @__PURE__ */ React.createElement("button", {
+		}) : /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "+"))), resolved.accentWarning && /* @__PURE__ */ React.createElement("div", {
+			className: "bcc-warning-banner",
+			role: "status"
+		}, /* @__PURE__ */ React.createElement("span", null, "Hard to see on this background (", formatContrast(resolved.accentWarning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
+			type: "button",
+			className: "bcc-fix-btn",
+			onClick: () => {
+				const suggested = resolved.accentWarning.suggestedHex;
+				deps.store.setAccent(editMode, suggested, true);
+				setStatus({
+					text: `Updated accent to ${suggested} for clearer contrast.`,
+					isError: false
+				});
+				accentSwatchesRef.current[accentPresets.length]?.focus();
+			}
+		}, "Use a clearer shade"))), /* @__PURE__ */ React.createElement("div", { className: "bcc-section" }, /* @__PURE__ */ React.createElement("div", { className: "bcc-section-head" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h3", { className: "bcc-section-label" }, "Highlights"), /* @__PURE__ */ React.createElement("p", { className: "bcc-section-hint" }, highlightsOpen ? "Numbers match the preview." : "Give any of five places its own color.")), !highlightsOpen ? /* @__PURE__ */ React.createElement("button", {
 			type: "button",
 			className: "bcc-pill-btn",
 			"aria-expanded": false,
@@ -2020,6 +2223,9 @@ function createSettingsPanel(React, deps) {
 				className: "bcc-num-badge",
 				"aria-hidden": "true"
 			}, def.number), /* @__PURE__ */ React.createElement("span", null, def.label)), /* @__PURE__ */ React.createElement("button", {
+				ref: (el) => {
+					highlightButtonsRef.current[def.key] = el;
+				},
 				type: "button",
 				className: "bcc-row-picker-btn",
 				"aria-label": `${def.label}: ${customHex ?? "Accent"}, choose color`,
@@ -2044,6 +2250,7 @@ function createSettingsPanel(React, deps) {
 						text: `Updated ${def.label.toLowerCase()} to ${warning.suggestedHex} for clearer contrast.`,
 						isError: false
 					});
+					highlightButtonsRef.current[def.key]?.focus();
 				}
 			}, "Use a clearer shade")));
 		}))), /* @__PURE__ */ React.createElement("div", { className: "bcc-footer" }, /* @__PURE__ */ React.createElement("div", { className: "bcc-footer-left" }, /* @__PURE__ */ React.createElement("button", {
@@ -2058,7 +2265,7 @@ function createSettingsPanel(React, deps) {
 			type: "button",
 			className: "bcc-text-btn",
 			disabled: !anyCustom,
-			title: "Shortcut: Cmd/Ctrl+Shift+Alt+0",
+			title: "Shortcut: Cmd/Ctrl+Shift+0",
 			onClick: handleReset
 		}, "Reset to Buzz colors")), pasteOpen && /* @__PURE__ */ React.createElement("div", { className: "bcc-paste-box" }, /* @__PURE__ */ React.createElement("label", {
 			className: "bcc-section-hint",
@@ -2088,11 +2295,24 @@ function createSettingsPanel(React, deps) {
 				setPasteOpen(false);
 				setPasteDraft("");
 			}
-		}, "Cancel"))), status && /* @__PURE__ */ React.createElement("p", {
+		}, "Cancel"))), status && /* @__PURE__ */ React.createElement("div", { className: "bcc-status-row" }, /* @__PURE__ */ React.createElement("p", {
 			className: `bcc-status-msg${status.isError ? " bcc-status-error" : ""}`,
 			role: status.isError ? "alert" : "status",
 			"aria-live": "polite"
-		}, status.text)), /* @__PURE__ */ React.createElement(Preview, {
+		}, status.text), status.undoConfig && /* @__PURE__ */ React.createElement("button", {
+			type: "button",
+			className: "bcc-undo-btn",
+			onClick: () => {
+				const prev = status.undoConfig;
+				if (prev) {
+					deps.store.replaceAll(prev);
+					setStatus({
+						text: "Restored your previous colors.",
+						isError: false
+					});
+				}
+			}
+		}, "Undo"))), /* @__PURE__ */ React.createElement(Preview, {
 			mode: editMode,
 			resolved,
 			showNumbers: highlightsOpen
@@ -2105,6 +2325,7 @@ function createSettingsPanel(React, deps) {
 			canFollowAccent: pickerCanFollowAccent,
 			onFollowAccent: pickerOnFollowAccent,
 			onChange: pickerOnChange,
+			onCommitRecent: (hex) => deps.store.recordRecent(hex),
 			onClose: closePicker
 		}));
 	};
@@ -2120,18 +2341,27 @@ function modeSelectors(mode) {
 		`html:root[data-color-mode="${mode}"][data-color-level][data-accent]`
 	].join(",\n");
 }
-function buildModeCss(mode, palette) {
+function levelSelectors(mode, level) {
+	return [`html:root[data-color-mode="${mode}"][data-color-level="${level}"]`, `html:root[data-color-mode="${mode}"][data-color-level="${level}"][data-accent]`].join(",\n");
+}
+function buildModeCss(mode, palette, hostAccentHex) {
 	if (!isModeCustomized(palette)) return "";
 	const vars = [];
 	const extraRules = [];
 	const stock = BUZZ_STOCK[mode];
 	const ladder = palette.background ? generateBackgroundLadder(palette.background, mode) : null;
 	if (ladder) {
-		vars.push(`--bg-app: ${ladder.bgApp};`, `--surface-base: ${ladder.surfaceBase};`, `--surface-panel: ${ladder.surfacePanel};`, `--bg-panel: ${ladder.surfacePanel};`, `--surface-composer: ${ladder.surfaceComposer};`, `--surface-popover: ${ladder.surfacePopover};`, `--bg-float: ${ladder.surfacePopover};`, `--surface-inset: ${ladder.surfaceInset};`, `--surface-inset-subtle: ${ladder.surfaceInsetSubtle};`, `--surface-preview-paper: ${ladder.surfacePanel};`, `--surface-sheet-card: ${ladder.surfaceSheetCard};`, `--bg-chrome-selected: ${ladder.surfacePanel};`, `--surface-message: ${ladder.surfaceMessage};`, `--surface-message-hover: ${ladder.surfaceMessageHover};`, `--surface-message-raised: ${ladder.surfaceMessageRaised};`, `--surface-message-raised-hover: ${ladder.surfaceMessageRaisedHover};`, `--border-standard: ${ladder.borderStandard};`, `--border-primary: ${ladder.borderStandard};`, `--border-message-thread: ${ladder.borderMessageThread};`, `--border-prominent: ${ladder.borderProminent};`, `--border-focus: ${ladder.borderFocus};`, `--affordance-subtle: ${ladder.affordanceSubtle};`, `--affordance-subtle-hover: ${ladder.affordanceSubtleHover};`, `--affordance-subtle-pressed: ${ladder.affordanceSubtlePressed};`, `--affordance-navigation-quiet: ${ladder.affordanceNavigationQuiet};`, `--affordance-row-hover: ${ladder.affordanceRowHover};`, `--affordance-panel-hover: ${ladder.affordanceSubtle};`, `--affordance-floating-hover: ${ladder.affordanceSubtleHover};`, `--affordance-popover-selected: ${ladder.affordanceSelected};`, `--affordance-floating-control: ${ladder.affordanceFloatingControl};`, `--affordance-floating-control-hover: ${ladder.affordanceFloatingControlHover};`, `--affordance-floating-control-pressed: ${ladder.affordanceFloatingControlPressed};`, `--affordance-chrome: ${ladder.affordanceChrome};`, `--affordance-chrome-hover: ${ladder.affordanceChromeHover};`, `--affordance-selected: ${ladder.affordanceSelected};`, `--text-standard: ${ladder.textStandard};`, `--text-primary: ${ladder.textStandard};`, `--text-subtle: ${ladder.textSubtle};`, `--text-secondary: ${ladder.textSubtle};`, `--text-metadata: ${ladder.textMetadata};`, `--text-tertiary: ${ladder.textMetadata};`, `--text-navigation: ${ladder.textNavigation};`, `--text-navigation-unread: ${ladder.textNavigationUnread};`, `--text-row: ${ladder.textNavigation};`, `--text-row-subtle: ${ladder.textSubtle};`, `--text-row-metadata: ${ladder.textMetadata};`, `--text-control-selected: ${ladder.textStandard};`, `--text-chrome-subtle: ${ladder.textSubtle};`, `--text-mention: ${ladder.textStandard};`, `--icon-subtle: ${ladder.textSubtle};`, `--texture-dots-color: ${ladder.textureDotsColor};`);
+		vars.push(`--bg-app: ${ladder.bgApp};`, `--surface-base: ${ladder.surfaceBase};`, `--surface-panel: ${ladder.surfacePanel};`, `--bg-panel: ${ladder.surfacePanel};`, `--surface-composer: ${ladder.surfaceComposer};`, `--surface-popover: ${ladder.surfacePopover};`, `--bg-float: ${ladder.surfacePopover};`, `--surface-inset: ${ladder.surfaceInset};`, `--surface-inset-subtle: ${ladder.surfaceInsetSubtle};`, `--surface-preview-paper: ${ladder.surfacePanel};`, `--surface-sheet-card: ${ladder.surfaceSheetCard};`, `--bg-chrome-selected: ${ladder.surfacePanel};`, `--surface-message: ${ladder.surfaceMessage};`, `--surface-message-hover: ${ladder.surfaceMessageHover};`, `--surface-message-raised: ${ladder.surfaceMessageRaised};`, `--surface-message-raised-hover: ${ladder.surfaceMessageRaisedHover};`, `--surface-search-match: ${ladder.surfaceSearchMatch};`, `--surface-inverse: ${ladder.textStandard};`, `--affordance-prominent: ${ladder.textStandard};`, `--border-standard: ${ladder.borderStandard};`, `--border-primary: ${ladder.borderStandard};`, `--border-message-thread: ${ladder.borderMessageThread};`, `--border-prominent: ${ladder.borderProminent};`, `--border-focus: ${ladder.borderFocus};`, `--affordance-subtle: ${ladder.affordanceSubtle};`, `--affordance-subtle-hover: ${ladder.affordanceSubtleHover};`, `--affordance-subtle-pressed: ${ladder.affordanceSubtlePressed};`, `--affordance-navigation-quiet: ${ladder.affordanceNavigationQuiet};`, `--affordance-row-hover: ${ladder.affordanceRowHover};`, `--affordance-panel-hover: ${ladder.affordanceSubtle};`, `--affordance-floating-hover: ${ladder.affordanceSubtleHover};`, `--affordance-popover-selected: ${ladder.affordanceSelected};`, `--affordance-floating-control: ${ladder.affordanceFloatingControl};`, `--affordance-floating-control-hover: ${ladder.affordanceFloatingControlHover};`, `--affordance-floating-control-pressed: ${ladder.affordanceFloatingControlPressed};`, `--affordance-chrome: ${ladder.affordanceChrome};`, `--affordance-chrome-hover: ${ladder.affordanceChromeHover};`, `--affordance-selected: ${ladder.affordanceSelected};`, `--text-standard: ${ladder.textStandard};`, `--text-primary: ${ladder.textStandard};`, `--text-accent: ${ladder.textStandard};`, `--text-subtle: ${ladder.textSubtle};`, `--text-secondary: ${ladder.textSubtle};`, `--text-metadata: ${ladder.textMetadata};`, `--text-tertiary: ${ladder.textMetadata};`, `--text-quiet-control: ${ladder.textQuietControl};`, `--text-unavailable: ${ladder.textUnavailable};`, `--text-disabled: ${ladder.textDisabled};`, `--text-danger: ${ladder.textDanger};`, `--text-call-leave: ${ladder.textCallLeave};`, `--text-warning: ${ladder.textWarning};`, `--text-success: ${ladder.textSuccess};`, `--text-search-match: ${ladder.textSearchMatch};`, `--text-categorical-purple: ${ladder.textCategoricalPurple};`, `--text-categorical-blue: ${ladder.textCategoricalBlue};`, `--text-categorical-green: ${ladder.textCategoricalGreen};`, `--text-categorical-amber: ${ladder.textCategoricalAmber};`, `--text-navigation: ${ladder.textNavigation};`, `--text-navigation-unread: ${ladder.textNavigationUnread};`, `--text-row: ${ladder.textNavigation};`, `--text-row-subtle: ${ladder.textSubtle};`, `--text-row-metadata: ${ladder.textMetadata};`, `--text-row-selected-detail: ${ladder.textStandard};`, `--text-control-selected: ${ladder.textStandard};`, `--text-chrome-subtle: ${ladder.textSubtle};`, `--text-mention: ${ladder.textStandard};`, `--text-inverse: ${ladder.textInverse};`, `--text-on-prominent: ${ladder.textInverse};`, `--icon-subtle: ${ladder.textSubtle};`, `--texture-dots-color: ${ladder.textureDotsColor};`);
 		if (mode === "dark") extraRules.push(`html:root[data-color-mode="dark"] [data-composer-surface] {\n  --affordance-subtle: ${ladder.affordanceFloatingControl};\n  --affordance-subtle-hover: ${ladder.affordanceFloatingControlHover};\n  --affordance-subtle-pressed: ${ladder.affordanceFloatingControlPressed};\n}`);
 	}
+	const refBgApp = ladder ? ladder.bgApp : stock.bgApp;
 	const refPanel = ladder ? ladder.surfacePanel : stock.surfacePanel;
-	const refMessage = ladder ? ladder.surfaceMessage : stock.surfaceMessage;
+	const linkSurfaces = [
+		refBgApp,
+		refPanel,
+		ladder ? ladder.surfaceMessage : stock.surfaceMessage,
+		ladder ? ladder.surfaceComposer : stock.surfaceComposer
+	];
 	const accentRamp = palette.accent ? generateAccentRamp(palette.accent, mode, refPanel) : null;
 	if (accentRamp) {
 		for (let i = 0; i < 12; i++) vars.push(`--accent-${i + 1}: ${accentRamp.steps[i]};`);
@@ -2139,18 +2369,23 @@ function buildModeCss(mode, palette) {
 		const overlayHover = accentRamp.usesDarkInk ? "rgb(0 0 0 / 16%)" : "rgb(255 255 255 / 22%)";
 		const overlaySoft = accentRamp.usesDarkInk ? "rgb(0 0 0 / 6%)" : "rgb(255 255 255 / 10%)";
 		const overlayQuiet = accentRamp.usesDarkInk ? "rgb(0 0 0 / 4%)" : "rgb(255 255 255 / 8%)";
-		vars.push(`--accent-contrast: ${accentRamp.contrast};`, `--accent-ink: ${accentRamp.ink};`, `--accent-pressed: ${accentRamp.pressed};`, `--accent-link: ${accentRamp.link};`, `--accent-link-hover: ${accentRamp.linkHover};`, `--accent-overlay: ${overlayBase};`, `--accent-overlay-hover: ${overlayHover};`, `--accent-overlay-soft: ${overlaySoft};`, `--accent-overlay-quiet: ${overlayQuiet};`, `--accent-overlay-highlight: ${overlayBase};`, `--surface-message-highlight: ${accentRamp.steps[2]};`, `--surface-sidebar-selected: ${accentRamp.steps[8]};`, `--text-sidebar-selected: ${accentRamp.contrast};`, `--affordance-sidebar-hover: ${mode === "dark" ? accentRamp.steps[2] : accentRamp.steps[1]};`, `--text-sidebar-hover: ${accentRamp.steps[11]};`, `--affordance-accent-prominent: ${accentRamp.steps[8]};`, `--affordance-accent-prominent-hover: ${accentRamp.steps[9]};`, `--affordance-accent-prominent-pressed: ${accentRamp.pressed};`, `--text-on-accent: ${accentRamp.contrast};`, `--text-message-link: ${accentRamp.link};`, `--text-unread-divider: ${accentRamp.link};`, `--border-unread-divider: ${accentRamp.steps[7]};`, `--surface-corner-count: ${accentRamp.steps[8]};`, `--text-corner-count: ${accentRamp.contrast};`, `--text-dock-count: ${accentRamp.link};`);
-		if (ladder) {
-			const safeLink = deriveReadableLinkColor(accentRamp.steps[8], [refPanel, refMessage], 4.6);
-			vars.push(`--accent-link: ${safeLink};`, `--text-message-link: ${safeLink};`, `--text-unread-divider: ${safeLink};`);
-		}
-		extraRules.push(`html:root[data-color-mode="${mode}"][data-color-level="touch"] {\n  --surface-message-own: ${accentRamp.steps[3]};\n  --text-message-own: ${bestInk(accentRamp.steps[3])};\n  --text-message-link-own: ${accentRamp.link};\n  --affordance-reaction-self: ${accentRamp.steps[8]};\n  --text-reaction-self: ${accentRamp.ink};\n}`, `html:root[data-color-mode="${mode}"][data-color-level="high"] {\n  --surface-message-own: ${accentRamp.steps[8]};\n  --text-message-own: ${accentRamp.ink};\n  --text-message-link-own: ${accentRamp.ink};\n  --text-mention-own: ${accentRamp.ink};\n  --icon-subtle-own: ${accentRamp.ink};\n  --text-metadata-own: ${accentRamp.ink};\n  --icon-success-own: ${accentRamp.ink};\n  --icon-categorical-purple-own: ${accentRamp.ink};\n  --surface-text-selection-own: ${accentRamp.ink};\n  --text-on-selection-own: ${accentRamp.steps[8]};\n}`);
-	} else if (ladder) vars.push(`--text-link: ${ladder.textStandard};`);
+		const safeLink = deriveReadableLinkColor(accentRamp.steps[8], linkSurfaces, 4.55);
+		vars.push(`--accent-contrast: ${accentRamp.contrast};`, `--accent-ink: ${accentRamp.ink};`, `--accent-pressed: ${accentRamp.pressed};`, `--accent-link: ${safeLink};`, `--accent-link-hover: ${accentRamp.linkHover};`, `--accent-overlay: ${overlayBase};`, `--accent-overlay-hover: ${overlayHover};`, `--accent-overlay-soft: ${overlaySoft};`, `--accent-overlay-quiet: ${overlayQuiet};`, `--accent-overlay-highlight: ${overlayBase};`, `--surface-message-highlight: ${accentRamp.steps[2]};`, `--surface-sidebar-selected: ${accentRamp.steps[8]};`, `--text-sidebar-selected: ${accentRamp.contrast};`, `--affordance-sidebar-hover: ${mode === "dark" ? accentRamp.steps[2] : accentRamp.steps[1]};`, `--text-sidebar-hover: ${accentRamp.steps[11]};`, `--affordance-accent-prominent: ${accentRamp.steps[8]};`, `--affordance-accent-prominent-hover: ${accentRamp.steps[9]};`, `--affordance-accent-prominent-pressed: ${accentRamp.pressed};`, `--text-on-accent: ${accentRamp.contrast};`, `--text-link: ${safeLink};`, `--text-message-link: ${safeLink};`, `--text-unread-divider: ${safeLink};`, `--border-unread-divider: ${accentRamp.steps[7]};`, `--surface-corner-count: ${accentRamp.steps[8]};`, `--text-corner-count: ${accentRamp.contrast};`, `--text-dock-count: ${safeLink};`);
+		const touchOwnSurface = accentRamp.steps[3];
+		const touchOwnInk = bestInk(touchOwnSurface);
+		const touchOwnLink = deriveReadableLinkColor(accentRamp.steps[8], [touchOwnSurface], 4.55);
+		const touchOwnMeta = deriveReadableInk([touchOwnSurface], touchOwnInk, .25, 4.55);
+		extraRules.push(`${levelSelectors(mode, "touch")} {\n  --surface-message-own: ${touchOwnSurface};\n  --text-message-own: ${touchOwnInk};\n  --text-message-link-own: ${touchOwnLink};\n  --text-metadata-own: ${touchOwnMeta};\n  --icon-subtle-own: ${touchOwnMeta};\n  --text-mention-own: ${touchOwnInk};\n  --affordance-reaction-self: ${accentRamp.steps[8]};\n  --text-reaction-self: ${accentRamp.ink};\n}`, `${levelSelectors(mode, "high")} {\n  --surface-message-own: ${accentRamp.steps[8]};\n  --text-message-own: ${accentRamp.ink};\n  --text-message-link-own: ${accentRamp.ink};\n  --text-mention-own: ${accentRamp.ink};\n  --icon-subtle-own: ${accentRamp.ink};\n  --text-metadata-own: ${accentRamp.ink};\n  --icon-success-own: ${accentRamp.ink};\n  --icon-categorical-purple-own: ${accentRamp.ink};\n  --surface-text-selection-own: ${accentRamp.ink};\n  --text-on-selection-own: ${accentRamp.steps[8]};\n}`);
+	} else if (ladder) {
+		const safeLink = deriveReadableLinkColor(hostAccentHex ?? stock.defaultAccent, linkSurfaces, 4.55);
+		vars.push(`--accent-link: ${safeLink};`, `--text-link: ${safeLink};`, `--text-message-link: ${safeLink};`, `--text-unread-divider: ${safeLink};`, `--text-dock-count: ${safeLink};`);
+		extraRules.push(`${levelSelectors(mode, "touch")} {\n  --text-metadata-own: var(--accent-11);\n  --icon-subtle-own: var(--accent-11);\n  --text-mention-own: var(--accent-12);\n  --text-message-link-own: var(--accent-12);\n}`);
+	}
 	const { selectedRow, ownMessages, sendButton, links, unreadBadges } = palette.highlights;
 	if (selectedRow) {
 		const ramp = generateAccentRamp(selectedRow, mode, refPanel);
 		const ink = bestInk(selectedRow);
-		vars.push(`--surface-sidebar-selected: ${selectedRow};`, `--text-sidebar-selected: ${ink};`, `--surface-navigation-selected: ${selectedRow};`, `--text-navigation-selected: ${ink};`, `--affordance-navigation-selected: ${selectedRow};`, `--text-row-selected: ${ink};`, `--text-row-selected-subtle: ${ink};`, `--text-row-selected-metadata: ${ink};`, `--affordance-sidebar-hover: ${mode === "dark" ? ramp.steps[2] : ramp.steps[1]};`, `--text-sidebar-hover: ${bestInk(mode === "dark" ? ramp.steps[2] : ramp.steps[1])};`);
+		vars.push(`--surface-sidebar-selected: ${selectedRow};`, `--text-sidebar-selected: ${ink};`, `--surface-navigation-selected: ${selectedRow};`, `--text-navigation-selected: ${ink};`, `--affordance-navigation-selected: ${selectedRow};`, `--text-row-selected: ${ink};`, `--text-row-selected-subtle: ${ink};`, `--text-row-selected-metadata: ${ink};`, `--text-row-selected-detail: ${ink};`, `--affordance-sidebar-hover: ${mode === "dark" ? ramp.steps[2] : ramp.steps[1]};`, `--text-sidebar-hover: ${bestInk(mode === "dark" ? ramp.steps[2] : ramp.steps[1])};`);
 	}
 	if (ownMessages) {
 		const ink = bestInk(ownMessages);
@@ -2170,7 +2405,7 @@ function buildModeCss(mode, palette) {
 			`  --affordance-reaction-self: ${ownMessages};`,
 			`  --text-reaction-self: ${ink};`
 		].join("\n");
-		extraRules.push(`html:root[data-color-mode="${mode}"],\nhtml:root[data-color-mode="${mode}"][data-color-level="touch"],\nhtml:root[data-color-mode="${mode}"][data-color-level="high"] {\n${ownVars}\n}`);
+		extraRules.push(`${modeSelectors(mode)},\n${levelSelectors(mode, "touch")},\n${levelSelectors(mode, "high")} {\n${ownVars}\n}`);
 	}
 	if (sendButton) {
 		const ramp = generateAccentRamp(sendButton, mode, refPanel);
@@ -2194,8 +2429,8 @@ function buildModeCss(mode, palette) {
 	return parts.join("\n\n");
 }
 /** Builds the complete live CSS override string for Light + Dark modes. */
-function buildThemeStylesheet(config) {
-	return [buildModeCss("light", config.light), buildModeCss("dark", config.dark)].filter(Boolean).join("\n\n");
+function buildThemeStylesheet(config, hostAccents) {
+	return [buildModeCss("light", config.light, hostAccents?.light), buildModeCss("dark", config.dark, hostAccents?.dark)].filter(Boolean).join("\n\n");
 }
 /** Scoped CSS for the Custom Colors settings UI and color picker popover. */
 var PLUGIN_UI_CSS = `
@@ -2250,8 +2485,8 @@ var PLUGIN_UI_CSS = `
   gap: 0.125rem;
 }
 .bcc-mode-btn {
-  min-height: 2rem;
-  min-width: 3.75rem;
+  min-height: max(2rem, 32px);
+  min-width: max(3.75rem, 48px);
   padding: 0.25rem 0.875rem;
   border-radius: 9999px;
   border: none;
@@ -2273,6 +2508,7 @@ var PLUGIN_UI_CSS = `
 .bcc-row-picker-btn:focus-visible,
 .bcc-text-btn:focus-visible,
 .bcc-fix-btn:focus-visible,
+.bcc-undo-btn:focus-visible,
 .bcc-icon-btn:focus-visible,
 .bcc-hex-input:focus-visible,
 .bcc-paste-input:focus-visible,
@@ -2381,7 +2617,7 @@ var PLUGIN_UI_CSS = `
   line-height: 1;
 }
 .bcc-pill-btn {
-  min-height: 2.125rem;
+  min-height: max(2.125rem, 32px);
   min-width: 32px;
   padding: 0.375rem 0.875rem;
   border-radius: 9999px;
@@ -2414,7 +2650,7 @@ var PLUGIN_UI_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 0.75rem;
-  min-height: 2.25rem;
+  min-height: max(2.25rem, 32px);
 }
 .bcc-highlight-name {
   display: inline-flex;
@@ -2443,8 +2679,8 @@ var PLUGIN_UI_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 2.125rem;
-  min-width: 7.5rem;
+  min-height: max(2.125rem, 32px);
+  min-width: max(7.5rem, 96px);
   padding: 0.25rem 0.625rem;
   border-radius: 9999px;
   border: 1px solid var(--border-standard, #d4d4d4);
@@ -2485,7 +2721,8 @@ var PLUGIN_UI_CSS = `
   font-size: 0.8125rem;
 }
 .bcc-fix-btn {
-  min-height: 2rem;
+  min-height: max(2rem, 32px);
+  min-width: 32px;
   padding: 0.25rem 0.75rem;
   border-radius: 9999px;
   border: 1px solid #8a6d1f;
@@ -2515,8 +2752,9 @@ var PLUGIN_UI_CSS = `
   gap: 0.25rem 0.75rem;
 }
 .bcc-text-btn {
-  min-height: 2rem;
-  padding: 0.25rem 0.375rem;
+  min-height: max(2rem, 32px);
+  min-width: 32px;
+  padding: 0.25rem 0.5rem;
   border: none;
   border-radius: 0.375rem;
   background: transparent;
@@ -2548,7 +2786,7 @@ var PLUGIN_UI_CSS = `
 .bcc-paste-input {
   flex: 1 1 12rem;
   min-width: 0;
-  min-height: 2.125rem;
+  min-height: max(2.125rem, 32px);
   padding: 0.375rem 0.625rem;
   border-radius: 0.5rem;
   border: 1px solid var(--border-prominent, #b3b3b3);
@@ -2557,8 +2795,14 @@ var PLUGIN_UI_CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8125rem;
 }
-.bcc-status-msg {
+.bcc-status-row {
   padding: 0 1.25rem 0.875rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.bcc-status-msg {
   font-size: 0.8125rem;
   color: var(--text-subtle, #525252);
   margin: 0;
@@ -2566,6 +2810,22 @@ var PLUGIN_UI_CSS = `
 .bcc-status-error {
   color: var(--text-danger, #a9252c);
   font-weight: 500;
+}
+.bcc-undo-btn {
+  min-height: max(2rem, 32px);
+  min-width: 32px;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-prominent, #b3b3b3);
+  background: var(--surface-panel, #ffffff);
+  color: var(--text-standard, #0f0f0f);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bcc-undo-btn:hover {
+  background: var(--affordance-subtle-hover, #f1f1f2);
 }
 .bcc-preview-col {
   padding: 1.125rem 1.25rem;
@@ -2789,7 +3049,7 @@ var PLUGIN_UI_CSS = `
   align-items: center;
   gap: 0.5rem;
   padding: 0.25rem 0.625rem;
-  min-height: 2.25rem;
+  min-height: max(2.25rem, 32px);
   border-radius: 0.625rem;
   border: 1px solid var(--border-prominent, #b3b3b3);
   background: var(--surface-panel, #ffffff);
@@ -2891,6 +3151,37 @@ var PLUGIN_UI_CSS = `
   justify-content: space-between;
   gap: 0.5rem;
 }
+.bcc-fallback-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  z-index: 1400;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-prominent, #b3b3b3);
+  background: var(--surface-popover, #1a1a1a);
+  color: var(--text-standard, #ffffff);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.bcc-fallback-toast-btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
 .bcc-sr-only {
   position: absolute;
   width: 1px;
@@ -2926,6 +3217,44 @@ function apply(ctx) {
 	const ui = ctx.reflect.get("ui");
 	const host = ctx.reflect.get("host");
 	const store = createCustomColorsStore(typeof window !== "undefined" && typeof window.localStorage !== "undefined" ? window.localStorage : null);
+	let activeFallbackToast = null;
+	let fallbackToastTimer = null;
+	const clearFallbackToast = () => {
+		if (fallbackToastTimer !== null) {
+			clearTimeout(fallbackToastTimer);
+			fallbackToastTimer = null;
+		}
+		if (activeFallbackToast) {
+			activeFallbackToast.remove();
+			activeFallbackToast = null;
+		}
+	};
+	const showFallbackToast = (message, undo) => {
+		if (typeof document === "undefined" || !document.body) return;
+		clearFallbackToast();
+		const el = document.createElement("div");
+		el.className = "bcc-fallback-toast";
+		el.setAttribute("role", "status");
+		el.setAttribute("aria-live", "polite");
+		const textSpan = document.createElement("span");
+		textSpan.textContent = message;
+		el.appendChild(textSpan);
+		if (undo) {
+			const btn = document.createElement("button");
+			btn.type = "button";
+			btn.className = "bcc-fallback-toast-btn";
+			btn.textContent = "Undo";
+			btn.addEventListener("click", () => {
+				undo();
+				clearFallbackToast();
+			});
+			el.appendChild(btn);
+		}
+		document.body.appendChild(el);
+		activeFallbackToast = el;
+		fallbackToastTimer = setTimeout(clearFallbackToast, undo ? 8e3 : 4e3);
+	};
+	let syncThemeNow = () => {};
 	ctx.effect(() => {
 		if (typeof document === "undefined") return () => {};
 		const ensureStyle = (id) => {
@@ -2941,30 +3270,46 @@ function apply(ctx) {
 		uiStyle.textContent = PLUGIN_UI_CSS;
 		const themeStyle = ensureStyle(THEME_STYLE_ID);
 		const syncTheme = () => {
-			themeStyle.textContent = buildThemeStylesheet(store.snapshot());
+			themeStyle.textContent = buildThemeStylesheet(store.snapshot(), {
+				light: readDocumentAccentHex("light"),
+				dark: readDocumentAccentHex("dark")
+			});
 		};
+		syncThemeNow = syncTheme;
 		syncTheme();
 		const unsubStore = store.subscribe(syncTheme);
 		return () => {
 			unsubStore();
+			syncThemeNow = () => {};
+			clearFallbackToast();
 			themeStyle.remove();
 			uiStyle.remove();
 		};
 	});
 	const hostModeListeners = /* @__PURE__ */ new Set();
 	let currentHostMode = readDocumentColorMode();
+	let currentHostAccent = typeof document !== "undefined" ? document.documentElement.dataset.accent ?? "" : "";
 	ctx.effect(() => {
 		if (typeof document === "undefined" || typeof MutationObserver === "undefined") return () => {};
 		const observer = new MutationObserver(() => {
-			const next = readDocumentColorMode();
-			if (next !== currentHostMode) {
-				currentHostMode = next;
+			const nextMode = readDocumentColorMode();
+			const nextAccent = document.documentElement.dataset.accent ?? "";
+			if (nextMode !== currentHostMode) {
+				currentHostMode = nextMode;
 				for (const listener of hostModeListeners) listener();
+			}
+			if (nextAccent !== currentHostAccent) {
+				currentHostAccent = nextAccent;
+				syncThemeNow();
 			}
 		});
 		observer.observe(document.documentElement, {
 			attributes: true,
-			attributeFilter: ["data-color-mode", "class"]
+			attributeFilter: [
+				"data-color-mode",
+				"data-accent",
+				"class"
+			]
 		});
 		return () => observer.disconnect();
 	});
@@ -2993,8 +3338,16 @@ function apply(ctx) {
 		}
 		return null;
 	};
-	const notify = (message) => {
-		ui?.toast?.({ message });
+	const notify = (message, undo) => {
+		if (typeof ui?.toast?.({
+			message,
+			tone: "success",
+			...undo ? { action: {
+				label: "Undo",
+				onClick: undo
+			} } : {}
+		}) === "function") return;
+		showFallbackToast(message, undo);
 	};
 	const SettingsPanel = createSettingsPanel(React, {
 		store,
@@ -3019,17 +3372,49 @@ function apply(ctx) {
 	ctx.shortcuts.register({
 		id: "reset-colors",
 		title: "Reset custom colors to Buzz defaults",
-		binding: {
-			key: "0",
-			mod: true,
-			shift: true,
-			alt: true
-		},
+		binding: [
+			{
+				key: "0",
+				mod: true,
+				shift: true
+			},
+			{
+				key: ")",
+				mod: true,
+				shift: true
+			},
+			{
+				key: "0",
+				mod: true,
+				shift: true,
+				alt: true
+			},
+			{
+				key: ")",
+				mod: true,
+				shift: true,
+				alt: true
+			},
+			{
+				key: "‚",
+				mod: true,
+				shift: true,
+				alt: true
+			},
+			{
+				key: "º",
+				mod: true,
+				shift: true,
+				alt: true
+			}
+		],
 		allowInEditable: true,
 		allowInModal: true,
 		run: () => {
-			store.resetAll();
-			notify("Reset to Buzz colors");
+			const previous = store.resetAll();
+			notify("Restored Buzz default colors", () => {
+				store.replaceAll(previous);
+			});
 		}
 	});
 }

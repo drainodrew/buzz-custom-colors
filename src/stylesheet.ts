@@ -2,6 +2,7 @@
 
 import {
   bestInk,
+  deriveReadableInk,
   deriveReadableLinkColor,
   generateAccentRamp,
   generateBackgroundLadder,
@@ -25,7 +26,18 @@ function modeSelectors(mode: ColorMode): string {
   ].join(",\n");
 }
 
-function buildModeCss(mode: ColorMode, palette: ModePalette): string {
+function levelSelectors(mode: ColorMode, level: "touch" | "high"): string {
+  return [
+    `html:root[data-color-mode="${mode}"][data-color-level="${level}"]`,
+    `html:root[data-color-mode="${mode}"][data-color-level="${level}"][data-accent]`,
+  ].join(",\n");
+}
+
+function buildModeCss(
+  mode: ColorMode,
+  palette: ModePalette,
+  hostAccentHex?: string,
+): string {
   if (!isModeCustomized(palette)) return "";
 
   const vars: string[] = [];
@@ -55,6 +67,9 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
       `--surface-message-hover: ${ladder.surfaceMessageHover};`,
       `--surface-message-raised: ${ladder.surfaceMessageRaised};`,
       `--surface-message-raised-hover: ${ladder.surfaceMessageRaisedHover};`,
+      `--surface-search-match: ${ladder.surfaceSearchMatch};`,
+      `--surface-inverse: ${ladder.textStandard};`,
+      `--affordance-prominent: ${ladder.textStandard};`,
       `--border-standard: ${ladder.borderStandard};`,
       `--border-primary: ${ladder.borderStandard};`,
       `--border-message-thread: ${ladder.borderMessageThread};`,
@@ -76,18 +91,34 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
       `--affordance-selected: ${ladder.affordanceSelected};`,
       `--text-standard: ${ladder.textStandard};`,
       `--text-primary: ${ladder.textStandard};`,
+      `--text-accent: ${ladder.textStandard};`,
       `--text-subtle: ${ladder.textSubtle};`,
       `--text-secondary: ${ladder.textSubtle};`,
       `--text-metadata: ${ladder.textMetadata};`,
       `--text-tertiary: ${ladder.textMetadata};`,
+      `--text-quiet-control: ${ladder.textQuietControl};`,
+      `--text-unavailable: ${ladder.textUnavailable};`,
+      `--text-disabled: ${ladder.textDisabled};`,
+      `--text-danger: ${ladder.textDanger};`,
+      `--text-call-leave: ${ladder.textCallLeave};`,
+      `--text-warning: ${ladder.textWarning};`,
+      `--text-success: ${ladder.textSuccess};`,
+      `--text-search-match: ${ladder.textSearchMatch};`,
+      `--text-categorical-purple: ${ladder.textCategoricalPurple};`,
+      `--text-categorical-blue: ${ladder.textCategoricalBlue};`,
+      `--text-categorical-green: ${ladder.textCategoricalGreen};`,
+      `--text-categorical-amber: ${ladder.textCategoricalAmber};`,
       `--text-navigation: ${ladder.textNavigation};`,
       `--text-navigation-unread: ${ladder.textNavigationUnread};`,
       `--text-row: ${ladder.textNavigation};`,
       `--text-row-subtle: ${ladder.textSubtle};`,
       `--text-row-metadata: ${ladder.textMetadata};`,
+      `--text-row-selected-detail: ${ladder.textStandard};`,
       `--text-control-selected: ${ladder.textStandard};`,
       `--text-chrome-subtle: ${ladder.textSubtle};`,
       `--text-mention: ${ladder.textStandard};`,
+      `--text-inverse: ${ladder.textInverse};`,
+      `--text-on-prominent: ${ladder.textInverse};`,
       `--icon-subtle: ${ladder.textSubtle};`,
       `--texture-dots-color: ${ladder.textureDotsColor};`,
     );
@@ -103,8 +134,11 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
     }
   }
 
+  const refBgApp = ladder ? ladder.bgApp : stock.bgApp;
   const refPanel = ladder ? ladder.surfacePanel : stock.surfacePanel;
   const refMessage = ladder ? ladder.surfaceMessage : stock.surfaceMessage;
+  const refComposer = ladder ? ladder.surfaceComposer : stock.surfaceComposer;
+  const linkSurfaces = [refBgApp, refPanel, refMessage, refComposer];
 
   // 2. Accent 12-step OKLCH ramp (when customized)
   const accentRamp = palette.accent
@@ -128,11 +162,14 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
       ? "rgb(0 0 0 / 4%)"
       : "rgb(255 255 255 / 8%)";
 
+    // Always derive links against window, panel, received bubble, and composer surfaces.
+    const safeLink = deriveReadableLinkColor(accentRamp.steps[8], linkSurfaces, 4.55);
+
     vars.push(
       `--accent-contrast: ${accentRamp.contrast};`,
       `--accent-ink: ${accentRamp.ink};`,
       `--accent-pressed: ${accentRamp.pressed};`,
-      `--accent-link: ${accentRamp.link};`,
+      `--accent-link: ${safeLink};`,
       `--accent-link-hover: ${accentRamp.linkHover};`,
       `--accent-overlay: ${overlayBase};`,
       `--accent-overlay-hover: ${overlayHover};`,
@@ -148,38 +185,37 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
       `--affordance-accent-prominent-hover: ${accentRamp.steps[9]};`,
       `--affordance-accent-prominent-pressed: ${accentRamp.pressed};`,
       `--text-on-accent: ${accentRamp.contrast};`,
-      `--text-message-link: ${accentRamp.link};`,
-      `--text-unread-divider: ${accentRamp.link};`,
+      `--text-link: ${safeLink};`,
+      `--text-message-link: ${safeLink};`,
+      `--text-unread-divider: ${safeLink};`,
       `--border-unread-divider: ${accentRamp.steps[7]};`,
       `--surface-corner-count: ${accentRamp.steps[8]};`,
       `--text-corner-count: ${accentRamp.contrast};`,
-      `--text-dock-count: ${accentRamp.link};`,
+      `--text-dock-count: ${safeLink};`,
     );
 
-    // Ensure readable links when both custom background and accent are set.
-    if (ladder) {
-      const safeLink = deriveReadableLinkColor(
-        accentRamp.steps[8],
-        [refPanel, refMessage],
-        4.6,
-      );
-      vars.push(
-        `--accent-link: ${safeLink};`,
-        `--text-message-link: ${safeLink};`,
-        `--text-unread-divider: ${safeLink};`,
-      );
-    }
+    // Keep own message bubble text, metadata, and links >= 4.5:1 in both Vibe levels.
+    const touchOwnSurface = accentRamp.steps[3];
+    const touchOwnInk = bestInk(touchOwnSurface);
+    const touchOwnLink = deriveReadableLinkColor(
+      accentRamp.steps[8],
+      [touchOwnSurface],
+      4.55,
+    );
+    const touchOwnMeta = deriveReadableInk([touchOwnSurface], touchOwnInk, 0.25, 4.55);
 
-    // Also update own message bubble in high-contrast or touch levels cleanly.
     extraRules.push(
-      `html:root[data-color-mode="${mode}"][data-color-level="touch"] {\n` +
-        `  --surface-message-own: ${accentRamp.steps[3]};\n` +
-        `  --text-message-own: ${bestInk(accentRamp.steps[3])};\n` +
-        `  --text-message-link-own: ${accentRamp.link};\n` +
+      `${levelSelectors(mode, "touch")} {\n` +
+        `  --surface-message-own: ${touchOwnSurface};\n` +
+        `  --text-message-own: ${touchOwnInk};\n` +
+        `  --text-message-link-own: ${touchOwnLink};\n` +
+        `  --text-metadata-own: ${touchOwnMeta};\n` +
+        `  --icon-subtle-own: ${touchOwnMeta};\n` +
+        `  --text-mention-own: ${touchOwnInk};\n` +
         `  --affordance-reaction-self: ${accentRamp.steps[8]};\n` +
         `  --text-reaction-self: ${accentRamp.ink};\n` +
         `}`,
-      `html:root[data-color-mode="${mode}"][data-color-level="high"] {\n` +
+      `${levelSelectors(mode, "high")} {\n` +
         `  --surface-message-own: ${accentRamp.steps[8]};\n` +
         `  --text-message-own: ${accentRamp.ink};\n` +
         `  --text-message-link-own: ${accentRamp.ink};\n` +
@@ -193,8 +229,32 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
         `}`,
     );
   } else if (ladder) {
-    // Background customized without custom accent: keep link readable on custom background.
-    vars.push(`--text-link: ${ladder.textStandard};`);
+    // Background customized without custom accent: derive readable message & panel links
+    // from the active stock accent so links never vanish on opposite-polarity backgrounds.
+    const safeLink = deriveReadableLinkColor(
+      hostAccentHex ?? stock.defaultAccent,
+      linkSurfaces,
+      4.55,
+    );
+    vars.push(
+      `--accent-link: ${safeLink};`,
+      `--text-link: ${safeLink};`,
+      `--text-message-link: ${safeLink};`,
+      `--text-unread-divider: ${safeLink};`,
+      `--text-dock-count: ${safeLink};`,
+    );
+
+    // In Vibe "Chillin'" (touch), stock --surface-message-own stays var(--accent-4)
+    // (mode-side tint), so pair own-bubble metadata/links with Buzz's accent text steps
+    // instead of letting flipped background text bleed into the own bubble.
+    extraRules.push(
+      `${levelSelectors(mode, "touch")} {\n` +
+        `  --text-metadata-own: var(--accent-11);\n` +
+        `  --icon-subtle-own: var(--accent-11);\n` +
+        `  --text-mention-own: var(--accent-12);\n` +
+        `  --text-message-link-own: var(--accent-12);\n` +
+        `}`,
+    );
   }
 
   // 3. Individual Highlight overrides (highest priority within the mode)
@@ -213,6 +273,7 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
       `--text-row-selected: ${ink};`,
       `--text-row-selected-subtle: ${ink};`,
       `--text-row-selected-metadata: ${ink};`,
+      `--text-row-selected-detail: ${ink};`,
       `--affordance-sidebar-hover: ${mode === "dark" ? ramp.steps[2] : ramp.steps[1]};`,
       `--text-sidebar-hover: ${bestInk(mode === "dark" ? ramp.steps[2] : ramp.steps[1])};`,
     );
@@ -238,9 +299,9 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
     ].join("\n");
     // Apply across every data-color-level when explicitly customized by the user.
     extraRules.push(
-      `html:root[data-color-mode="${mode}"],\n` +
-        `html:root[data-color-mode="${mode}"][data-color-level="touch"],\n` +
-        `html:root[data-color-mode="${mode}"][data-color-level="high"] {\n` +
+      `${modeSelectors(mode)},\n` +
+        `${levelSelectors(mode, "touch")},\n` +
+        `${levelSelectors(mode, "high")} {\n` +
         `${ownVars}\n` +
         `}`,
     );
@@ -301,10 +362,13 @@ function buildModeCss(mode: ColorMode, palette: ModePalette): string {
 }
 
 /** Builds the complete live CSS override string for Light + Dark modes. */
-export function buildThemeStylesheet(config: CustomColorsConfig): string {
+export function buildThemeStylesheet(
+  config: CustomColorsConfig,
+  hostAccents?: Partial<Record<ColorMode, string>>,
+): string {
   const blocks = [
-    buildModeCss("light", config.light),
-    buildModeCss("dark", config.dark),
+    buildModeCss("light", config.light, hostAccents?.light),
+    buildModeCss("dark", config.dark, hostAccents?.dark),
   ].filter(Boolean);
   return blocks.join("\n\n");
 }
@@ -362,8 +426,8 @@ export const PLUGIN_UI_CSS = `
   gap: 0.125rem;
 }
 .bcc-mode-btn {
-  min-height: 2rem;
-  min-width: 3.75rem;
+  min-height: max(2rem, 32px);
+  min-width: max(3.75rem, 48px);
   padding: 0.25rem 0.875rem;
   border-radius: 9999px;
   border: none;
@@ -385,6 +449,7 @@ export const PLUGIN_UI_CSS = `
 .bcc-row-picker-btn:focus-visible,
 .bcc-text-btn:focus-visible,
 .bcc-fix-btn:focus-visible,
+.bcc-undo-btn:focus-visible,
 .bcc-icon-btn:focus-visible,
 .bcc-hex-input:focus-visible,
 .bcc-paste-input:focus-visible,
@@ -493,7 +558,7 @@ export const PLUGIN_UI_CSS = `
   line-height: 1;
 }
 .bcc-pill-btn {
-  min-height: 2.125rem;
+  min-height: max(2.125rem, 32px);
   min-width: 32px;
   padding: 0.375rem 0.875rem;
   border-radius: 9999px;
@@ -526,7 +591,7 @@ export const PLUGIN_UI_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 0.75rem;
-  min-height: 2.25rem;
+  min-height: max(2.25rem, 32px);
 }
 .bcc-highlight-name {
   display: inline-flex;
@@ -555,8 +620,8 @@ export const PLUGIN_UI_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 2.125rem;
-  min-width: 7.5rem;
+  min-height: max(2.125rem, 32px);
+  min-width: max(7.5rem, 96px);
   padding: 0.25rem 0.625rem;
   border-radius: 9999px;
   border: 1px solid var(--border-standard, #d4d4d4);
@@ -597,7 +662,8 @@ export const PLUGIN_UI_CSS = `
   font-size: 0.8125rem;
 }
 .bcc-fix-btn {
-  min-height: 2rem;
+  min-height: max(2rem, 32px);
+  min-width: 32px;
   padding: 0.25rem 0.75rem;
   border-radius: 9999px;
   border: 1px solid #8a6d1f;
@@ -627,8 +693,9 @@ export const PLUGIN_UI_CSS = `
   gap: 0.25rem 0.75rem;
 }
 .bcc-text-btn {
-  min-height: 2rem;
-  padding: 0.25rem 0.375rem;
+  min-height: max(2rem, 32px);
+  min-width: 32px;
+  padding: 0.25rem 0.5rem;
   border: none;
   border-radius: 0.375rem;
   background: transparent;
@@ -660,7 +727,7 @@ export const PLUGIN_UI_CSS = `
 .bcc-paste-input {
   flex: 1 1 12rem;
   min-width: 0;
-  min-height: 2.125rem;
+  min-height: max(2.125rem, 32px);
   padding: 0.375rem 0.625rem;
   border-radius: 0.5rem;
   border: 1px solid var(--border-prominent, #b3b3b3);
@@ -669,8 +736,14 @@ export const PLUGIN_UI_CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8125rem;
 }
-.bcc-status-msg {
+.bcc-status-row {
   padding: 0 1.25rem 0.875rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.bcc-status-msg {
   font-size: 0.8125rem;
   color: var(--text-subtle, #525252);
   margin: 0;
@@ -678,6 +751,22 @@ export const PLUGIN_UI_CSS = `
 .bcc-status-error {
   color: var(--text-danger, #a9252c);
   font-weight: 500;
+}
+.bcc-undo-btn {
+  min-height: max(2rem, 32px);
+  min-width: 32px;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-prominent, #b3b3b3);
+  background: var(--surface-panel, #ffffff);
+  color: var(--text-standard, #0f0f0f);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bcc-undo-btn:hover {
+  background: var(--affordance-subtle-hover, #f1f1f2);
 }
 .bcc-preview-col {
   padding: 1.125rem 1.25rem;
@@ -901,7 +990,7 @@ export const PLUGIN_UI_CSS = `
   align-items: center;
   gap: 0.5rem;
   padding: 0.25rem 0.625rem;
-  min-height: 2.25rem;
+  min-height: max(2.25rem, 32px);
   border-radius: 0.625rem;
   border: 1px solid var(--border-prominent, #b3b3b3);
   background: var(--surface-panel, #ffffff);
@@ -1002,6 +1091,37 @@ export const PLUGIN_UI_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+}
+.bcc-fallback-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  z-index: 1400;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-prominent, #b3b3b3);
+  background: var(--surface-popover, #1a1a1a);
+  color: var(--text-standard, #ffffff);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.bcc-fallback-toast-btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }
 .bcc-sr-only {
   position: absolute;

@@ -12,10 +12,10 @@ Choose your own Light and Dark background, accent, and highlight colors in Buzz 
   3. **Send button** (composer send action)
   4. **Links and mentions** (inline message links and self-mentions)
   5. **Unread dots and counts** (unread badges and dividers)
-- **Automatic readable text:** Body text automatically switches between pure black and pure white on every recolored surface so contrast stays at least 4.5 to 1 across Light and Dark modes.
-- **Low-contrast highlight warning with one-press fix:** If a chosen highlight would blend into the background, Custom colors warns you with the computed WCAG contrast ratio and offers **Use a clearer shade** to adjust it while keeping your chosen hue. Never blocks or silently alters your choice.
-- **Copy, Paste, and instant Reset:** Share palettes across devices with **Copy colors** and **Paste colors**, restore stock Buzz colors with **Reset to Buzz colors**, or press **Cmd/Ctrl+Shift+Alt+0** anywhere in Buzz to reset without needing to read the screen.
-- **Clean uninstall:** Disabling or removing the plugin removes its injected stylesheet immediately, restoring stock Buzz colors with nothing left behind.
+- **Automatic readable text:** Body text, status labels, and links automatically adjust for readable contrast (at least 4.5 to 1) on every recolored surface across Light and Dark modes and Vibe levels.
+- **Low-contrast warnings with one-press fix:** If your Accent or any Highlight would blend into the background, Custom colors warns you with the computed WCAG contrast ratio and offers **Use a clearer shade** to adjust it while keeping your chosen hue. Never blocks or silently alters your choice.
+- **Copy, Paste, and instant Reset with Undo:** Share palettes across devices with **Copy colors** and **Paste colors**, restore stock Buzz colors with **Reset to Buzz colors** (with an inline **Undo** option if clicked by mistake), or press **Cmd/Ctrl+Shift+0** anywhere in Buzz to reset without needing to read the screen.
+- **Clean disable and restore:** Disabling the plugin removes its injected stylesheet immediately and restores stock Buzz colors; your saved palette stays in local storage (`buzz-custom-colors.v1`) so re-enabling restores your colors. Use **Reset to Buzz colors** to clear saved colors.
 
 ## Permissions
 
