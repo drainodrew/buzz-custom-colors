@@ -5,7 +5,7 @@ Put Buzz in your company's colors, or your own. Teams use Buzz as their company'
 ## What it does
 
 - **Separate Light and Dark palettes:** Edit your Light and Dark color sets independently inside **Settings → Buzz → Custom colors**, with a live preview beside the controls.
-- **Background, Conversation, and Accent swatches + custom picker:** Start from Buzz's own tint and accent swatches, or click **+** to pick any color using a shade square, hue slider, 3- or 6-digit hex code, or your system color picker. **Conversation** defaults to **Same as background** so nothing changes until you customize it, and can color channels, DMs, and open reply panels independently from the sidebar and window. Changes apply immediately as you drag with no Save step.
+- **Background, Conversation, and Accent swatches + custom picker:** Start from Buzz's own tint and accent swatches, or click **+** to pick any color using a shade square, hue slider, 3- or 6-digit hex code, or your system color picker. **Conversation** defaults to **Follows background** so nothing changes until you customize it, and can color channels, DMs, and open reply panels independently from the sidebar and window. Changes apply immediately as you drag with no Save step.
 - **Five individual highlight overrides:** Optionally split off any of five areas from the accent—numbered to match the live preview:
   1. **Selected row** (sidebar and navigation selection)
   2. **Your messages** (your outgoing message bubbles)

@@ -478,7 +478,7 @@ export function createSettingsPanel(
                       aria-checked={checked}
                       aria-label={
                         preset.hex === null
-                          ? `Same as background (${resolved.surfacePanel})`
+                          ? preset.label
                           : `${preset.label} conversation (${preset.hex})`
                       }
                       title={preset.label}

@@ -913,59 +913,102 @@ test("AC7, AC10, F5 & F6: controls stay >= 32px at 80% scale, cobalt/magenta use
   unsub();
 });
 
-// Helper: resolves CSS custom properties as seen at :root AND inside a conversation container
-// (div:has(> [data-channel-history]) / [data-reading-surface][aria-label="Thread"]).
+// Helper: resolves CSS custom properties as seen at :root, inside a conversation container,
+// inside the conversation composer, and on a standalone ThreadPanel header.
 function resolveCascadeVars(
   baseVars: Record<string, string>,
   css: string,
   mode: ColorMode,
   level: "high" | "touch",
-  scope: "root" | "conversation",
+  scope: "root" | "conversation" | "threadHeader" | "composer",
 ): Record<string, string> {
-  const rootVars = { ...baseVars };
-  const convVars: Record<string, string> = {};
+  const rootRaw = { ...baseVars };
+  const convRaw: Record<string, string> = {};
+  const headerRaw: Record<string, string> = {};
+  const composerRaw: Record<string, string> = {};
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+  const splitTopLevelCommas = (input: string): string[] => {
+    const out: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < input.length; i++) {
+      const ch = input[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        out.push(input.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    out.push(input.slice(start).trim());
+    return out.filter(Boolean);
+  };
   let match: RegExpExecArray | null;
   while ((match = ruleRe.exec(clean)) !== null) {
-    const selectors = match[1].split(",").map((s) => s.trim());
-    const matchesRoot = selectors.some((sel) => {
-      if (sel.includes(" ")) return false;
+    const selectors = splitTopLevelCommas(match[1]);
+    const matchesModeLevel = (sel: string) => {
       if (!sel.includes(`[data-color-mode="${mode}"]`)) return false;
       const levelMatch = sel.match(/\[data-color-level="([^"]+)"\]/);
       if (levelMatch && levelMatch[1] !== level) return false;
       return true;
-    });
-    const matchesConv = selectors.some((sel) => {
-      if (!sel.includes(`[data-color-mode="${mode}"]`)) return false;
-      if (sel.includes("[data-composer-surface]")) return false;
-      const levelMatch = sel.match(/\[data-color-level="([^"]+)"\]/);
-      if (levelMatch && levelMatch[1] !== level) return false;
-      return (
-        sel.includes("div:has(> [data-channel-history])") ||
-        sel.includes('[data-reading-surface][aria-label="Thread"]')
-      );
-    });
-    const target = matchesRoot ? rootVars : matchesConv ? convVars : null;
-    if (!target) continue;
+    };
+    const matchesRoot = selectors.some(
+      (sel) => !sel.includes(" ") && matchesModeLevel(sel),
+    );
+    const matchesHeader = selectors.some(
+      (sel) => matchesModeLevel(sel) && sel.includes(":is(header, .panel-header)"),
+    );
+    const matchesComposer = selectors.some(
+      (sel) => matchesModeLevel(sel) && sel.includes("[data-composer-surface]"),
+    );
+    const matchesConv = selectors.some(
+      (sel) =>
+        matchesModeLevel(sel) &&
+        !sel.includes("[data-composer-surface]") &&
+        !sel.includes(":is(header, .panel-header)") &&
+        (sel.includes("div:has(> [data-channel-history])") ||
+          sel.includes('[data-reading-surface][aria-label="Thread"]')),
+    );
+    const targets: Array<Record<string, string>> = [];
+    if (matchesRoot) targets.push(rootRaw);
+    if (matchesConv) targets.push(convRaw);
+    if (matchesHeader) targets.push(headerRaw);
+    if (matchesComposer) targets.push(composerRaw);
+    if (targets.length === 0) continue;
     for (const decl of match[2].split(";")) {
       const colon = decl.indexOf(":");
       if (colon === -1) continue;
       const k = decl.slice(0, colon).trim();
       const v = decl.slice(colon + 1).trim();
-      if (k.startsWith("--")) target[k] = v;
+      if (k.startsWith("--") || k === "background-color" || k === "color") {
+        for (const t of targets) t[k] = v;
+      }
     }
   }
-  const combined = scope === "root" ? rootVars : { ...rootVars, ...convVars };
-  const resolved: Record<string, string> = {};
-  const resolve = (k: string, depth = 0): string => {
-    if (depth > 10) return combined[k] ?? "";
-    const v = combined[k] ?? "";
-    const vm = v.match(/^var\((--[a-zA-Z0-9_-]+)\)$/);
-    return vm ? resolve(vm[1], depth + 1) : v;
+
+  const resolveMap = (map: Record<string, string>): Record<string, string> => {
+    const resolved: Record<string, string> = {};
+    const resolve = (k: string, depth = 0): string => {
+      if (depth > 10) return map[k] ?? "";
+      const v = map[k] ?? "";
+      const vm = v.match(/^var\((--[a-zA-Z0-9_-]+)(?:,\s*([^)]+))?\)$/);
+      if (!vm) return v;
+      const refVal = map[vm[1]];
+      if (refVal !== undefined && refVal !== "") return resolve(vm[1], depth + 1);
+      return vm[2]?.trim() ?? "";
+    };
+    for (const k of Object.keys(map)) resolved[k] = resolve(k);
+    return resolved;
   };
-  for (const k of Object.keys(combined)) resolved[k] = resolve(k);
-  return resolved;
+
+  // Resolve :root first (CSS computed-value time), so inherited --bcc-chrome-* carry :root's resolved colors.
+  const rootResolved = resolveMap(rootRaw);
+  if (scope === "root") return rootResolved;
+  const convResolved = resolveMap({ ...rootResolved, ...convRaw });
+  if (scope === "conversation") return convResolved;
+  if (scope === "threadHeader") return resolveMap({ ...convResolved, ...headerRaw });
+  return resolveMap({ ...convResolved, ...composerRaw });
 }
 
 // AC #11: Nothing changes for anyone who doesn't touch Conversation (saved palettes & old copied JSON).
@@ -1291,13 +1334,16 @@ test("AC12 & AC13: every conversation text role stays >= 4.5:1 across modes/Vibe
     "--surface-panel",
     "--surface-message",
     "--surface-message-hover",
+    "--surface-message-raised",
     "--surface-composer",
     "--affordance-subtle",
     "--affordance-subtle-hover",
+    "--affordance-selected",
     "--affordance-reaction",
     "--affordance-mention",
     "--affordance-mention-hover",
     "--surface-message-highlight",
+    "--affordance-message-highlight",
   ];
   const sidebarTokens = [
     "--bg-app",
@@ -1361,12 +1407,42 @@ test("AC12 & AC13: every conversation text role stays >= 4.5:1 across modes/Vibe
               }
             }
 
+            // Composer button hover surfaces (C2 regression)
+            const composerVars = resolveCascadeVars(
+              base,
+              css,
+              mode,
+              level,
+              "composer",
+            );
+            for (const fgTok of [
+              "--text-standard",
+              "--text-subtle",
+              "--text-metadata",
+              "--text-link",
+              "--text-message-link",
+            ]) {
+              for (const bgTok of ["--affordance-subtle", "--affordance-subtle-hover"]) {
+                const ratio = contrastRatio(composerVars[fgTok], composerVars[bgTok]);
+                assert.ok(
+                  ratio >= 4.5,
+                  `AC12/C2 composer: ${mode}/${level} bg=${bg} ac=${ac} conv=${conv} ${fgTok}(${composerVars[fgTok]}) on ${bgTok}(${composerVars[bgTok]}) = ${ratio.toFixed(2)} < 4.5`,
+                );
+              }
+            }
+
             // Links, unread dividers, mentions, reactions, selection, search/find, own bubbles
             const extraPairs: ReadonlyArray<readonly [string, string]> = [
               ["--text-message-link", "--surface-panel"],
               ["--text-message-link", "--surface-message"],
+              ["--text-message-link", "--surface-message-raised"],
               ["--text-message-link", "--surface-composer"],
               ["--text-message-link", "--affordance-subtle-hover"],
+              ["--text-message-link", "--affordance-selected"],
+              ["--text-message-link", "--surface-message-highlight"],
+              ["--text-message-link", "--affordance-message-highlight"],
+              ["--text-link", "--surface-message-highlight"],
+              ["--text-link", "--affordance-message-highlight"],
               ["--text-unread-divider", "--surface-panel"],
               ["--text-unread-divider", "--surface-message"],
               ["--text-mention", "--affordance-mention"],
@@ -1545,12 +1621,12 @@ test("AC16: hover, text selection, search/find matches, and jump-to-message high
 });
 
 // AC #17: Conversation presets structure, Preview reflection, and target sizing.
-test("AC17: Conversation presets have Same as background + 5 tints and live preview reflects independent conversation", () => {
+test("AC17: Conversation presets have Follows background + 5 tints and live preview reflects independent conversation", () => {
   for (const mode of ["light", "dark"] as const) {
     const presets = CONVERSATION_PRESETS[mode];
     assert.equal(presets.length, 6);
     assert.equal(presets[0].hex, null);
-    assert.equal(presets[0].label, "Same as background");
+    assert.equal(presets[0].label, "Follows background");
     // Next 5 match Background's 5 tints exactly
     assert.deepEqual(
       presets.slice(1).map((p) => p.hex),
@@ -1816,4 +1892,95 @@ test("AC15 regression: incompatible backgrounds fix affected highlights individu
   assert.ok(totalAccentFixes > 500, `Expected substantial sweep coverage, got ${totalAccentFixes}`);
   assert.ok(totalHighlightFallbackFixes > 50, `Expected incompatible cases covered, got ${totalHighlightFallbackFixes}`);
 });
+
+// C1 regression: Channel header and reply-panel (Thread) header match each other from header to composer.
+test("C1 regression: reply panel header keeps root panel chrome matching channel header in Light/Dark with stock or custom Background", () => {
+  const stockBaselines: Record<ColorMode, Record<string, string>> = {
+    light: {
+      "--surface-panel": "#ffffff",
+      "--bg-panel": "#ffffff",
+      "--surface-base": "#f1f1f2",
+      "--text-standard": "#0f0f0f",
+      "--text-primary": "#0f0f0f",
+      "--text-subtle": "#525252",
+      "--text-secondary": "#525252",
+      "--text-metadata": "#5f5f5f",
+      "--text-tertiary": "#5f5f5f",
+      "--border-standard": "#e8e8e8",
+      "--border-primary": "#e8e8e8",
+      "--affordance-subtle": "#f3f3f4",
+      "--affordance-subtle-hover": "#ebebec",
+    },
+    dark: {
+      "--surface-panel": "#1a1a1a",
+      "--bg-panel": "#1a1a1a",
+      "--surface-base": "#101010",
+      "--text-standard": "#ffffff",
+      "--text-primary": "#ffffff",
+      "--text-subtle": "#c7c7c7",
+      "--text-secondary": "#c7c7c7",
+      "--text-metadata": "#a4a4a4",
+      "--text-tertiary": "#a4a4a4",
+      "--border-standard": "#333333",
+      "--border-primary": "#333333",
+      "--affordance-subtle": "#262626",
+      "--affordance-subtle-hover": "#2e2e2e",
+    },
+  };
+
+  const cases: ReadonlyArray<{
+    mode: ColorMode;
+    bg: string | null;
+    conv: string;
+  }> = [
+    { mode: "light", bg: null, conv: "#5C08CF" }, // Reachy c02-light-purple-conv
+    { mode: "dark", bg: null, conv: "#FAF3DF" }, // Reachy c13-dark-cream-conv
+    { mode: "light", bg: "#FAF3DF", conv: "#191B24" },
+    { mode: "dark", bg: "#212C3A", conv: "#FEFAEC" },
+  ];
+
+  const headerTokens = [
+    "--surface-panel",
+    "--bg-panel",
+    "--text-standard",
+    "--text-primary",
+    "--text-subtle",
+    "--text-metadata",
+    "--border-standard",
+    "--affordance-subtle",
+    "--affordance-subtle-hover",
+  ];
+
+  for (const { mode, bg, conv } of cases) {
+    const cfg = createDefaultConfig();
+    cfg[mode].background = bg;
+    cfg[mode].conversation = conv;
+    const css = buildThemeStylesheet(cfg);
+
+    // Channel header inherits :root; reply-panel header sits inside [data-reading-surface] > header.panel-header.
+    const channelHeader = resolveCascadeVars(stockBaselines[mode], css, mode, "high", "root");
+    const convBody = resolveCascadeVars(stockBaselines[mode], css, mode, "high", "conversation");
+    const threadHeader = resolveCascadeVars(stockBaselines[mode], css, mode, "high", "threadHeader");
+
+    assert.equal(convBody["--surface-panel"], conv, "Conversation body must take conversation color");
+    assert.equal(
+      threadHeader["background-color"].toLowerCase(),
+      channelHeader["--surface-panel"].toLowerCase(),
+      `${mode} bg=${bg} conv=${conv}: reply-panel header background must match channel header`,
+    );
+    assert.equal(
+      threadHeader["color"].toLowerCase(),
+      channelHeader["--text-standard"].toLowerCase(),
+      `${mode} bg=${bg} conv=${conv}: reply-panel header text must match channel header`,
+    );
+    for (const tok of headerTokens) {
+      assert.equal(
+        threadHeader[tok].toLowerCase(),
+        channelHeader[tok].toLowerCase(),
+        `${mode} bg=${bg} conv=${conv}: reply-panel header ${tok} must match channel header`,
+      );
+    }
+  }
+});
+
 

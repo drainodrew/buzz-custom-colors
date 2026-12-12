@@ -1205,9 +1205,13 @@ export function generateConversationLadder(
           primaryInk,
           4.6,
         );
-  const affordanceMessageHighlight = isDarkSurface
-    ? "rgb(255 255 255 / 18%)"
-    : "rgb(0 0 0 / 12%)";
+  const affordanceMessageHighlight = stepDistinct(
+    isDarkSurface ? +0.12 : -0.08,
+    isDarkSurface ? -0.12 : +0.08,
+    0.8,
+    0.04,
+    1.14,
+  );
 
   // Search and Find-on-screen highlights: shift away from amber if the conversation itself is yellow/amber.
   const isAmberConversation = base.c > 0.04 && hueDistance(base.h, 82) < 42;
@@ -1263,7 +1267,10 @@ export function generateConversationLadder(
     affordanceReaction,
     affordanceMention,
     affordanceMentionHover,
+    affordanceFloatingControl,
+    affordanceFloatingControlHover,
     surfaceMessageHighlight,
+    affordanceMessageHighlight,
   ];
 
   const textStandard = primaryInk;

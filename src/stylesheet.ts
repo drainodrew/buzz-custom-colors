@@ -73,6 +73,14 @@ function conversationComposerSelectors(mode: ColorMode): string {
   ].join(",\n");
 }
 
+function conversationThreadHeaderSelectors(mode: ColorMode): string {
+  const prefix = `html:root[data-color-mode="${mode}"]`;
+  return [
+    `${prefix} [data-reading-surface][aria-label="Thread"] > :is(header, .panel-header)`,
+    `${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller]) > :is(header, .panel-header)`,
+  ].join(",\n");
+}
+
 function buildModeCss(
   mode: ColorMode,
   palette: ModePalette,
@@ -410,8 +418,16 @@ function buildModeCss(
     const convLinkSurfaces = [
       convLadder.surfacePanel,
       convLadder.surfaceMessage,
+      convLadder.surfaceMessageHover,
+      convLadder.surfaceMessageRaised,
       convLadder.surfaceComposer,
+      convLadder.affordanceSubtle,
       convLadder.affordanceSubtleHover,
+      convLadder.affordanceSelected,
+      convLadder.affordanceFloatingControl,
+      convLadder.affordanceFloatingControlHover,
+      convLadder.surfaceMessageHighlight,
+      convLadder.affordanceMessageHighlight,
     ];
     const convLink = links
       ? links
@@ -431,6 +447,97 @@ function buildModeCss(
       convUnreadDivider,
       convLadder.surfacePanel,
       0.22,
+    );
+
+    // Snapshot :root panel chrome tokens so standalone ThreadPanel headers rendered inside
+    // [data-reading-surface] inherit the exact same panel chrome as the channel header
+    // (whether Buzz stock or a custom Background ladder) without altering any Buzz :root token.
+    const chromePanel = ladder ? ladder.surfacePanel : stock.surfacePanel;
+    const chromeBase = ladder ? ladder.surfaceBase : stock.bgApp;
+    const chromeText = ladder ? ladder.textStandard : stock.textStandard;
+    const chromeSubtle = ladder ? ladder.textSubtle : stock.textSubtle;
+    const chromeMetadata = ladder
+      ? ladder.textMetadata
+      : mode === "dark"
+        ? "#A4A4A4"
+        : "#5F5F5F";
+    const chromeQuiet = ladder ? ladder.textQuietControl : "#808080";
+    const chromeDisabled = ladder
+      ? ladder.textDisabled
+      : mode === "dark"
+        ? "#737373"
+        : "#959595";
+    const chromeBorder = ladder ? ladder.borderStandard : stock.borderStandard;
+    const chromeBorderProminent = ladder
+      ? ladder.borderProminent
+      : mode === "dark"
+        ? "#525252"
+        : "#CCCCCC";
+    const chromeBorderFocus = ladder ? ladder.borderFocus : stock.textStandard;
+    const chromeAffSubtle = ladder
+      ? ladder.affordanceSubtle
+      : mode === "dark"
+        ? "#262626"
+        : "#F3F3F4";
+    const chromeAffHover = ladder
+      ? ladder.affordanceSubtleHover
+      : mode === "dark"
+        ? "#2E2E2E"
+        : "#EBEBEC";
+    const chromeAffPressed = ladder
+      ? ladder.affordanceSubtlePressed
+      : mode === "dark"
+        ? "#383838"
+        : "#DFDFE2";
+    const chromeAffChrome = ladder
+      ? ladder.affordanceChrome
+      : mode === "dark"
+        ? "#262626"
+        : "#EBEBEC";
+    const chromeAffChromeHover = ladder
+      ? ladder.affordanceChromeHover
+      : mode === "dark"
+        ? "#2E2E2E"
+        : "#E2E2E4";
+    const chromeAffSelected = ladder
+      ? ladder.affordanceSelected
+      : mode === "dark"
+        ? "#333333"
+        : "#E5E5E7";
+    const chromeLink = links
+      ? contrastRatio(links, refBgApp) < 4.5 || contrastRatio(links, refPanel) < 4.5
+        ? deriveReadableLinkColor(links, [refBgApp, refPanel], 4.55)
+        : links
+      : deriveReadableLinkColor(effectiveAccentHex, linkSurfaces, 4.55);
+
+    vars.push(
+      `--bcc-chrome-surface-panel: var(--surface-panel, ${chromePanel});`,
+      `--bcc-chrome-bg-panel: var(--bg-panel, ${chromePanel});`,
+      `--bcc-chrome-surface-base: var(--surface-base, ${chromeBase});`,
+      `--bcc-chrome-text-standard: var(--text-standard, ${chromeText});`,
+      `--bcc-chrome-text-primary: var(--text-primary, ${chromeText});`,
+      `--bcc-chrome-text-subtle: var(--text-subtle, ${chromeSubtle});`,
+      `--bcc-chrome-text-secondary: var(--text-secondary, ${chromeSubtle});`,
+      `--bcc-chrome-text-metadata: var(--text-metadata, ${chromeMetadata});`,
+      `--bcc-chrome-text-tertiary: var(--text-tertiary, ${chromeMetadata});`,
+      `--bcc-chrome-text-quiet-control: var(--text-quiet-control, ${chromeQuiet});`,
+      `--bcc-chrome-text-chrome-subtle: var(--text-chrome-subtle, ${chromeSubtle});`,
+      `--bcc-chrome-text-control-selected: var(--text-control-selected, ${chromeText});`,
+      `--bcc-chrome-text-disabled: var(--text-disabled, ${chromeDisabled});`,
+      `--bcc-chrome-text-unavailable: var(--text-unavailable, ${chromeDisabled});`,
+      `--bcc-chrome-text-link: var(--text-link, ${chromeLink});`,
+      `--bcc-chrome-icon-subtle: var(--icon-subtle, ${chromeSubtle});`,
+      `--bcc-chrome-border-standard: var(--border-standard, ${chromeBorder});`,
+      `--bcc-chrome-border-primary: var(--border-primary, ${chromeBorder});`,
+      `--bcc-chrome-border-prominent: var(--border-prominent, ${chromeBorderProminent});`,
+      `--bcc-chrome-border-focus: var(--border-focus, ${chromeBorderFocus});`,
+      `--bcc-chrome-affordance-subtle: var(--affordance-subtle, ${chromeAffSubtle});`,
+      `--bcc-chrome-affordance-subtle-hover: var(--affordance-subtle-hover, ${chromeAffHover});`,
+      `--bcc-chrome-affordance-subtle-pressed: var(--affordance-subtle-pressed, ${chromeAffPressed});`,
+      `--bcc-chrome-affordance-chrome: var(--affordance-chrome, ${chromeAffChrome});`,
+      `--bcc-chrome-affordance-chrome-hover: var(--affordance-chrome-hover, ${chromeAffChromeHover});`,
+      `--bcc-chrome-affordance-selected: var(--affordance-selected, ${chromeAffSelected});`,
+      `--bcc-chrome-affordance-panel-hover: var(--affordance-panel-hover, ${chromeAffSubtle});`,
     );
 
     const convVars = [
@@ -522,6 +629,38 @@ function buildModeCss(
     extraRules.push(
       `${conversationSurfaceSelectors(mode)} {\n  ${convVars.join("\n  ")}\n}`,
       `${conversationBackdropSelectors(mode)} {\n  background-color: ${convLadder.surfacePanel};\n}`,
+      `${conversationThreadHeaderSelectors(mode)} {\n` +
+        `  background-color: var(--bcc-chrome-surface-panel);\n` +
+        `  color: var(--bcc-chrome-text-standard);\n` +
+        `  --surface-panel: var(--bcc-chrome-surface-panel);\n` +
+        `  --bg-panel: var(--bcc-chrome-bg-panel);\n` +
+        `  --surface-base: var(--bcc-chrome-surface-base);\n` +
+        `  --text-standard: var(--bcc-chrome-text-standard);\n` +
+        `  --text-primary: var(--bcc-chrome-text-primary);\n` +
+        `  --text-accent: var(--bcc-chrome-text-standard);\n` +
+        `  --text-subtle: var(--bcc-chrome-text-subtle);\n` +
+        `  --text-secondary: var(--bcc-chrome-text-secondary);\n` +
+        `  --text-metadata: var(--bcc-chrome-text-metadata);\n` +
+        `  --text-tertiary: var(--bcc-chrome-text-tertiary);\n` +
+        `  --text-quiet-control: var(--bcc-chrome-text-quiet-control);\n` +
+        `  --text-chrome-subtle: var(--bcc-chrome-text-chrome-subtle);\n` +
+        `  --text-control-selected: var(--bcc-chrome-text-control-selected);\n` +
+        `  --text-disabled: var(--bcc-chrome-text-disabled);\n` +
+        `  --text-unavailable: var(--bcc-chrome-text-unavailable);\n` +
+        `  --text-link: var(--bcc-chrome-text-link);\n` +
+        `  --icon-subtle: var(--bcc-chrome-icon-subtle);\n` +
+        `  --border-standard: var(--bcc-chrome-border-standard);\n` +
+        `  --border-primary: var(--bcc-chrome-border-primary);\n` +
+        `  --border-prominent: var(--bcc-chrome-border-prominent);\n` +
+        `  --border-focus: var(--bcc-chrome-border-focus);\n` +
+        `  --affordance-subtle: var(--bcc-chrome-affordance-subtle);\n` +
+        `  --affordance-subtle-hover: var(--bcc-chrome-affordance-subtle-hover);\n` +
+        `  --affordance-subtle-pressed: var(--bcc-chrome-affordance-subtle-pressed);\n` +
+        `  --affordance-chrome: var(--bcc-chrome-affordance-chrome);\n` +
+        `  --affordance-chrome-hover: var(--bcc-chrome-affordance-chrome-hover);\n` +
+        `  --affordance-selected: var(--bcc-chrome-affordance-selected);\n` +
+        `  --affordance-panel-hover: var(--bcc-chrome-affordance-panel-hover);\n` +
+        `}`,
       `${conversationComposerSelectors(mode)} {\n` +
         `  --affordance-subtle: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControl : convLadder.affordanceSubtle};\n` +
         `  --affordance-subtle-hover: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControlHover : convLadder.affordanceSubtleHover};\n` +

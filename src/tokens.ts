@@ -86,16 +86,16 @@ export const BACKGROUND_PRESETS: Record<ColorMode, readonly SwatchPreset[]> = {
 };
 
 /**
- * Conversation presets: "Same as background" (null) followed by the exact same
+ * Conversation presets: "Follows background" (null) followed by the exact same
  * Light/Dark tints as Background.
  */
 export const CONVERSATION_PRESETS: Record<ColorMode, readonly SwatchPreset[]> = {
   light: [
-    { id: "same", label: "Same as background", hex: null, previewHex: "#FFFFFF" },
+    { id: "same", label: "Follows background", hex: null, previewHex: "#FFFFFF" },
     ...BACKGROUND_PRESETS.light.slice(1),
   ],
   dark: [
-    { id: "same", label: "Same as background", hex: null, previewHex: "#1A1A1A" },
+    { id: "same", label: "Follows background", hex: null, previewHex: "#1A1A1A" },
     ...BACKGROUND_PRESETS.dark.slice(1),
   ],
 };
