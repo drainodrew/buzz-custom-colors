@@ -1,0 +1,11 @@
+{
+  "id": "manuelcapital.custom-colors",
+  "name": "Custom colors",
+  "apiVersion": 1,
+  "minBuzzVersion": "1.0.0",
+  "description": "Choose custom Light and Dark background, accent, and highlight colors with live preview and automatic readable text.",
+  "discovery": {
+    "category": "productivity",
+    "tags": ["appearance", "colors", "themes", "accessibility"]
+  }
+}

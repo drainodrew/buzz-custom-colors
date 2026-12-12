@@ -1,0 +1,23 @@
+tagline: Pick custom Light and Dark background, accent, and highlight colors
+description: |
+  Customize Buzz's background, accent, and five individual highlight areas
+  (selected row, your messages, Send button, links and mentions, and unread
+  dots and counts) with separate Light and Dark palettes.
+
+  Changes apply live as you pick or drag, with no Save step. Body text
+  automatically switches between black and white so every surface stays
+  readable, and highlights that blend into the background show a contrast
+  warning with a one-press fix.
+
+  Includes Copy colors and Paste colors to share palettes across devices,
+  a one-press Reset to Buzz colors button, and a global keyboard shortcut
+  (Cmd/Ctrl+Shift+Alt+0) to restore stock colors at any time.
+category: productivity
+tags: [appearance, colors, themes, accessibility]
+setup:
+  - title: Open Custom colors in Settings
+    detail: Go to Settings → Buzz → Custom colors to edit your Light and Dark palettes with a live preview.
+  - title: Reset anytime
+    detail: Use Reset to Buzz colors or press Cmd/Ctrl+Shift+Alt+0 to restore stock colors immediately.
+links:
+  docs: https://github.com/drainodrew/buzz-custom-colors#readme
