@@ -1,6 +1,6 @@
 # Custom colors for Buzz
 
-Choose your own Light and Dark background, accent, and highlight colors in Buzz with a live preview, automatic readable text contrast, and one-press recovery.
+Put Buzz in your company's colors, or your own. Teams use Buzz as their company's home base—choose separate Light and Dark background, accent, and highlight colors with a live preview, automatic readable text contrast, Copy/Paste palette sharing, and one-press recovery.
 
 ## What it does
 
@@ -14,7 +14,7 @@ Choose your own Light and Dark background, accent, and highlight colors in Buzz 
   5. **Unread dots and counts** (unread badges and dividers)
 - **Automatic readable text:** Body text, status labels, and links automatically adjust for readable contrast (at least 4.5 to 1) on every recolored surface across Light and Dark modes and Vibe levels.
 - **Low-contrast warnings with one-press fix:** If your Accent or any Highlight would blend into the background, Custom colors warns you with the computed WCAG contrast ratio and offers **Use a clearer shade** to adjust it while keeping your chosen hue. Never blocks or silently alters your choice.
-- **Copy, Paste, and instant Reset with Undo:** Share palettes across devices with **Copy colors** and **Paste colors**, restore stock Buzz colors with **Reset to Buzz colors** (with an inline **Undo** option if clicked by mistake), or press **Cmd/Ctrl+Shift+0** anywhere in Buzz to reset without needing to read the screen.
+- **Copy, Paste, and instant Reset with Undo:** Palettes are saved per person and per device. Share a company palette with teammates or move your colors across devices with **Copy colors** and **Paste colors**, restore stock Buzz colors with **Reset to Buzz colors** (with an inline **Undo** option if clicked by mistake), or press **Cmd/Ctrl+Shift+0** anywhere in Buzz to reset without needing to read the screen.
 - **Clean disable and restore:** Disabling the plugin removes its injected stylesheet immediately and restores stock Buzz colors; your saved palette stays in local storage (`buzz-custom-colors.v1`) so re-enabling restores your colors. Use **Reset to Buzz colors** to clear saved colors.
 
 ## Permissions

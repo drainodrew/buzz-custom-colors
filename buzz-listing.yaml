@@ -1,23 +1,28 @@
-tagline: Pick custom Light and Dark background, accent, and highlight colors
+tagline: Put Buzz in your company's colors, or your own
 description: |
-  Customize Buzz's background, accent, and five individual highlight areas
-  (selected row, your messages, Send button, links and mentions, and unread
-  dots and counts) with separate Light and Dark palettes.
+  Teams use Buzz as their company's home base, and people spend the working
+  day in it. They should be able to put it in their company's colors, or
+  their own.
 
-  Changes apply live as you pick or drag, with no Save step. Body text
-  automatically switches between black and white so every surface stays
-  readable, and highlights that blend into the background show a contrast
-  warning with a one-press fix.
+  Custom colors lets you choose separate Light and Dark palettes for Buzz's
+  background, accent, and five individual highlight areas (selected row,
+  your messages, Send button, links and mentions, and unread dots and
+  counts). Changes apply live as you pick or drag, with no Save step.
 
-  Includes Copy colors and Paste colors to share palettes across devices,
-  a one-press Reset to Buzz colors button, and a global keyboard shortcut
-  (Cmd/Ctrl+Shift+Alt+0) to restore stock colors at any time.
+  Body text automatically switches between black and white so every surface
+  stays readable, and highlights that blend into the background show a
+  contrast warning with a one-press fix.
+
+  Palettes are saved per person and per device. Use Copy colors and Paste
+  colors to share a company palette with teammates or move your palette
+  between devices, Reset to Buzz colors (with Undo) to revert, or press
+  Cmd/Ctrl+Shift+0 anywhere in Buzz to restore stock colors at any time.
 category: productivity
 tags: [appearance, colors, themes, accessibility]
 setup:
   - title: Open Custom colors in Settings
     detail: Go to Settings → Buzz → Custom colors to edit your Light and Dark palettes with a live preview.
   - title: Reset anytime
-    detail: Use Reset to Buzz colors or press Cmd/Ctrl+Shift+Alt+0 to restore stock colors immediately.
+    detail: Use Reset to Buzz colors or press Cmd/Ctrl+Shift+0 to restore stock colors immediately.
 links:
   docs: https://github.com/drainodrew/buzz-custom-colors#readme
