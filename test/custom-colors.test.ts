@@ -5,6 +5,7 @@ import {
   contrastRatio,
   generateAccentRamp,
   generateBackgroundLadder,
+  generateConversationLadder,
   hexToHsv,
   hexToOklch,
   hsvToHex,
@@ -31,7 +32,12 @@ import {
   THEME_STYLE_ID,
   UI_STYLE_ID,
 } from "../src/stylesheet.ts";
-import { BACKGROUND_PRESETS, HIGHLIGHTS, HIGHLIGHT_KEYS } from "../src/tokens.ts";
+import {
+  BACKGROUND_PRESETS,
+  CONVERSATION_PRESETS,
+  HIGHLIGHTS,
+  HIGHLIGHT_KEYS,
+} from "../src/tokens.ts";
 
 function createMemoryStorage(): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -904,4 +910,763 @@ test("AC7, AC10, F5 & F6: controls stay >= 32px at 80% scale, cobalt/magenta use
   assert.equal(store.snapshot().light.background, "#FEFAEC");
   assert.equal(store.snapshot().dark.accent, "#96D8E8");
   unsub();
+});
+
+// Helper: resolves CSS custom properties as seen at :root AND inside a conversation container
+// (div:has(> [data-channel-history]) / [data-reading-surface][aria-label="Thread"]).
+function resolveCascadeVars(
+  baseVars: Record<string, string>,
+  css: string,
+  mode: ColorMode,
+  level: "high" | "touch",
+  scope: "root" | "conversation",
+): Record<string, string> {
+  const rootVars = { ...baseVars };
+  const convVars: Record<string, string> = {};
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = ruleRe.exec(clean)) !== null) {
+    const selectors = match[1].split(",").map((s) => s.trim());
+    const matchesRoot = selectors.some((sel) => {
+      if (sel.includes(" ")) return false;
+      if (!sel.includes(`[data-color-mode="${mode}"]`)) return false;
+      const levelMatch = sel.match(/\[data-color-level="([^"]+)"\]/);
+      if (levelMatch && levelMatch[1] !== level) return false;
+      return true;
+    });
+    const matchesConv = selectors.some((sel) => {
+      if (!sel.includes(`[data-color-mode="${mode}"]`)) return false;
+      if (sel.includes("[data-composer-surface]")) return false;
+      const levelMatch = sel.match(/\[data-color-level="([^"]+)"\]/);
+      if (levelMatch && levelMatch[1] !== level) return false;
+      return (
+        sel.includes("div:has(> [data-channel-history])") ||
+        sel.includes('[data-reading-surface][aria-label="Thread"]')
+      );
+    });
+    const target = matchesRoot ? rootVars : matchesConv ? convVars : null;
+    if (!target) continue;
+    for (const decl of match[2].split(";")) {
+      const colon = decl.indexOf(":");
+      if (colon === -1) continue;
+      const k = decl.slice(0, colon).trim();
+      const v = decl.slice(colon + 1).trim();
+      if (k.startsWith("--")) target[k] = v;
+    }
+  }
+  const combined = scope === "root" ? rootVars : { ...rootVars, ...convVars };
+  const resolved: Record<string, string> = {};
+  const resolve = (k: string, depth = 0): string => {
+    if (depth > 10) return combined[k] ?? "";
+    const v = combined[k] ?? "";
+    const vm = v.match(/^var\((--[a-zA-Z0-9_-]+)\)$/);
+    return vm ? resolve(vm[1], depth + 1) : v;
+  };
+  for (const k of Object.keys(combined)) resolved[k] = resolve(k);
+  return resolved;
+}
+
+// AC #11: Nothing changes for anyone who doesn't touch Conversation (saved palettes & old copied JSON).
+test("AC11: untouched Conversation keeps saved palettes, copied JSON, and emitted CSS identical", () => {
+  // Legacy storage payload without a `conversation` field
+  const storage = createMemoryStorage();
+  storage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      light: {
+        background: "#FEFAEC",
+        accent: "#4A3728",
+        highlights: {
+          selectedRow: null,
+          ownMessages: "#96D8E8",
+          sendButton: null,
+          links: "#02468E",
+          unreadBadges: null,
+        },
+      },
+      dark: {
+        background: "#241C16",
+        accent: "#96D8E8",
+        highlights: {
+          selectedRow: null,
+          ownMessages: null,
+          sendButton: null,
+          links: null,
+          unreadBadges: null,
+        },
+      },
+      recent: ["#FEFAEC"],
+    }),
+  );
+
+  const store = createCustomColorsStore(storage);
+  assert.equal(store.snapshot().light.conversation, null);
+  assert.equal(store.snapshot().dark.conversation, null);
+
+  // Emitted CSS contains zero conversation-scoped rules when conversation is null
+  const css = buildThemeStylesheet(store.snapshot());
+  assert.doesNotMatch(css, /data-channel-history/);
+  assert.doesNotMatch(css, /data-reading-surface/);
+  assert.doesNotMatch(css, /--surface-find-match/);
+
+  // Legacy copied JSON without `conversation` parses cleanly and re-serializes without adding `conversation`
+  const legacyCopy = JSON.stringify({
+    buzzColors: 1,
+    light: { bg: "#FEFAEC", accent: "#4A3728", highlights: { ownMessages: "#96D8E8" } },
+    dark: { bg: "#241C16", accent: "#96D8E8" },
+  });
+  const parsed = parseCopiedColors(legacyCopy);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.config.light.conversation, null);
+    assert.equal(parsed.config.dark.conversation, null);
+    const reserialized = JSON.parse(serializeColorsForCopy(parsed.config)) as {
+      light: Record<string, unknown>;
+      dark: Record<string, unknown>;
+    };
+    assert.equal("conversation" in reserialized.light, false);
+    assert.equal("conversation" in reserialized.dark, false);
+  }
+});
+
+// AC #12 & AC #13: Conversation text contrast >= 4.5:1 across regular & Compact layouts, opposite-polarity
+// combinations, both modes, and both Vibe levels; sidebar contrast completely unchanged.
+test("AC12 & AC13: every conversation text role stays >= 4.5:1 across modes/Vibes while sidebar stays unchanged", () => {
+  const BASELINES: Record<string, Record<string, string>> = {
+    "light:high": {
+      "--bg-app": "#f1f1f2",
+      "--surface-panel": "#ffffff",
+      "--surface-message": "#f3f3f4",
+      "--surface-composer": "#ffffff",
+      "--surface-message-own": "#1475e1",
+      "--surface-inverse": "#191919",
+      "--affordance-prominent": "#000000",
+      "--affordance-accent-prominent": "#1475e1",
+      "--affordance-subtle": "#f3f3f4",
+      "--affordance-subtle-hover": "#ebebec",
+      "--affordance-reaction": "#f3f3f4",
+      "--affordance-reaction-self-own": "#f3f3f4",
+      "--affordance-mention": "#ebebec",
+      "--affordance-mention-hover": "#dedee0",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#ffee9c",
+      "--surface-find-match": "#ffee9c",
+      "--surface-find-match-active": "#ff9e44",
+      "--surface-text-selection": "#000000",
+      "--surface-message-highlight": "#dfecfe",
+      "--accent-4": "#dfecfe",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#264975",
+      "--accent-12": "#1e2f45",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#02468e",
+      "--text-standard": "#0f0f0f",
+      "--text-subtle": "#525252",
+      "--text-metadata": "#5f5f5f",
+      "--text-quiet-control": "#808080",
+      "--text-danger": "#a9252c",
+      "--text-call-leave": "#dc3e42",
+      "--text-warning": "#4f3422",
+      "--text-success": "#1e6a49",
+      "--text-search-match": "#4f3422",
+      "--text-on-find-match": "#000000",
+      "--text-on-selection": "#ffffff",
+      "--text-message-link": "#02468e",
+      "--text-link": "#0f0f0f",
+      "--text-unread-divider": "#02468e",
+      "--text-navigation": "#404040",
+      "--text-mention": "#0f0f0f",
+      "--text-reaction-self-own": "#0f0f0f",
+      "--text-message-own": "#ffffff",
+      "--text-message-link-own": "#ffffff",
+      "--text-metadata-own": "#ffffff",
+      "--text-mention-own": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-categorical-purple": "#402060",
+      "--text-categorical-blue": "#113264",
+      "--text-categorical-green": "#193b2d",
+      "--text-categorical-amber": "#4f3422",
+    },
+    "light:touch": {
+      "--bg-app": "#f1f1f2",
+      "--surface-panel": "#ffffff",
+      "--surface-message": "#f3f3f4",
+      "--surface-composer": "#ffffff",
+      "--surface-message-own": "#dfecfe",
+      "--surface-inverse": "#191919",
+      "--affordance-prominent": "#000000",
+      "--affordance-accent-prominent": "#1475e1",
+      "--affordance-subtle": "#f3f3f4",
+      "--affordance-subtle-hover": "#ebebec",
+      "--affordance-reaction": "#f3f3f4",
+      "--affordance-reaction-self-own": "#ffffff",
+      "--affordance-mention": "#ebebec",
+      "--affordance-mention-hover": "#dedee0",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#ffee9c",
+      "--surface-find-match": "#ffee9c",
+      "--surface-find-match-active": "#ff9e44",
+      "--surface-text-selection": "#000000",
+      "--surface-message-highlight": "#dfecfe",
+      "--accent-4": "#dfecfe",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#264975",
+      "--accent-12": "#1e2f45",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#02468e",
+      "--text-standard": "#0f0f0f",
+      "--text-subtle": "#525252",
+      "--text-metadata": "#5f5f5f",
+      "--text-quiet-control": "#808080",
+      "--text-danger": "#a9252c",
+      "--text-call-leave": "#dc3e42",
+      "--text-warning": "#4f3422",
+      "--text-success": "#1e6a49",
+      "--text-search-match": "#4f3422",
+      "--text-on-find-match": "#000000",
+      "--text-on-selection": "#ffffff",
+      "--text-message-link": "#02468e",
+      "--text-link": "#0f0f0f",
+      "--text-unread-divider": "#02468e",
+      "--text-navigation": "#404040",
+      "--text-mention": "#0f0f0f",
+      "--text-reaction-self-own": "#0f0f0f",
+      "--text-message-own": "#1e2f45",
+      "--text-message-link-own": "#02468e",
+      "--text-metadata-own": "#5f5f5f",
+      "--text-mention-own": "#0f0f0f",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-categorical-purple": "#402060",
+      "--text-categorical-blue": "#113264",
+      "--text-categorical-green": "#193b2d",
+      "--text-categorical-amber": "#4f3422",
+    },
+    "dark:high": {
+      "--bg-app": "#101010",
+      "--surface-panel": "#1a1a1a",
+      "--surface-message": "#292929",
+      "--surface-composer": "#232323",
+      "--surface-message-own": "#1475e1",
+      "--surface-inverse": "#c7c7c7",
+      "--affordance-prominent": "#ffffff",
+      "--affordance-accent-prominent": "#1475e1",
+      "--affordance-subtle": "#292929",
+      "--affordance-subtle-hover": "#353535",
+      "--affordance-reaction": "#292929",
+      "--affordance-reaction-self-own": "#292929",
+      "--affordance-mention": "#333333",
+      "--affordance-mention-hover": "#404040",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#3f2700",
+      "--surface-find-match": "#ffe082",
+      "--surface-find-match-active": "#ff9e44",
+      "--surface-text-selection": "#ffffff",
+      "--surface-message-highlight": "#1d2a3d",
+      "--accent-4": "#212c3a",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#b1d1fa",
+      "--accent-12": "#e8f2fe",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#afd1fe",
+      "--text-standard": "#ffffff",
+      "--text-subtle": "#c7c7c7",
+      "--text-metadata": "#a4a4a4",
+      "--text-quiet-control": "#808080",
+      "--text-danger": "#ffd1d9",
+      "--text-call-leave": "#ec5d5e",
+      "--text-warning": "#ffe7b3",
+      "--text-success": "#b1f1cb",
+      "--text-search-match": "#ffe7b3",
+      "--text-on-find-match": "#000000",
+      "--text-on-selection": "#000000",
+      "--text-message-link": "#afd1fe",
+      "--text-link": "#ffffff",
+      "--text-unread-divider": "#afd1fe",
+      "--text-navigation": "#c7c7c7",
+      "--text-mention": "#ffffff",
+      "--text-reaction-self-own": "#ffffff",
+      "--text-message-own": "#ffffff",
+      "--text-message-link-own": "#ffffff",
+      "--text-metadata-own": "#ffffff",
+      "--text-mention-own": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-categorical-purple": "#ecd9fa",
+      "--text-categorical-blue": "#c2e6ff",
+      "--text-categorical-green": "#b1f1cb",
+      "--text-categorical-amber": "#ffe7b3",
+    },
+    "dark:touch": {
+      "--bg-app": "#101010",
+      "--surface-panel": "#1a1a1a",
+      "--surface-message": "#292929",
+      "--surface-composer": "#232323",
+      "--surface-message-own": "#212c3a",
+      "--surface-inverse": "#c7c7c7",
+      "--affordance-prominent": "#ffffff",
+      "--affordance-accent-prominent": "#1475e1",
+      "--affordance-subtle": "#292929",
+      "--affordance-subtle-hover": "#353535",
+      "--affordance-reaction": "#292929",
+      "--affordance-reaction-self-own": "#292929",
+      "--affordance-mention": "#333333",
+      "--affordance-mention-hover": "#404040",
+      "--surface-sidebar-selected": "#1475e1",
+      "--surface-corner-count": "#1475e1",
+      "--surface-search-match": "#3f2700",
+      "--surface-find-match": "#ffe082",
+      "--surface-find-match-active": "#ff9e44",
+      "--surface-text-selection": "#ffffff",
+      "--surface-message-highlight": "#1d2a3d",
+      "--accent-4": "#212c3a",
+      "--accent-9": "#1475e1",
+      "--accent-11": "#b1d1fa",
+      "--accent-12": "#e8f2fe",
+      "--accent-ink": "#ffffff",
+      "--accent-link": "#afd1fe",
+      "--text-standard": "#ffffff",
+      "--text-subtle": "#c7c7c7",
+      "--text-metadata": "#a4a4a4",
+      "--text-quiet-control": "#808080",
+      "--text-danger": "#ffd1d9",
+      "--text-call-leave": "#ec5d5e",
+      "--text-warning": "#ffe7b3",
+      "--text-success": "#b1f1cb",
+      "--text-search-match": "#ffe7b3",
+      "--text-on-find-match": "#000000",
+      "--text-on-selection": "#000000",
+      "--text-message-link": "#afd1fe",
+      "--text-link": "#ffffff",
+      "--text-unread-divider": "#afd1fe",
+      "--text-navigation": "#c7c7c7",
+      "--text-mention": "#ffffff",
+      "--text-reaction-self-own": "#ffffff",
+      "--text-message-own": "#e8f2fe",
+      "--text-message-link-own": "#afd1fe",
+      "--text-metadata-own": "#a4a4a4",
+      "--text-mention-own": "#ffffff",
+      "--text-sidebar-selected": "#ffffff",
+      "--text-categorical-purple": "#ecd9fa",
+      "--text-categorical-blue": "#c2e6ff",
+      "--text-categorical-green": "#b1f1cb",
+      "--text-categorical-amber": "#ffe7b3",
+    },
+  };
+
+  const convColors = [
+    "#000000",
+    "#181B24",
+    "#241C16",
+    "#4A3728",
+    "#767676",
+    "#808080",
+    "#F5C518",
+    "#96D8E8",
+    "#FEFAEC",
+    "#FFFFFF",
+  ];
+  const bgChoices: Array<string | null> = [null, "#FEFAEC", "#241C16"];
+  const accentChoices: Array<string | null> = [null, "#4A3728", "#96D8E8", "#F5C518"];
+
+  const convTextTokens = [
+    "--text-standard",
+    "--text-subtle",
+    "--text-metadata",
+    "--text-quiet-control",
+    "--text-danger",
+    "--text-call-leave",
+    "--text-warning",
+    "--text-success",
+    "--text-categorical-purple",
+    "--text-categorical-blue",
+    "--text-categorical-green",
+    "--text-categorical-amber",
+  ];
+  const convSurfaces = [
+    "--surface-panel",
+    "--surface-message",
+    "--surface-message-hover",
+    "--surface-composer",
+    "--affordance-subtle",
+    "--affordance-subtle-hover",
+    "--affordance-reaction",
+    "--affordance-mention",
+    "--affordance-mention-hover",
+    "--surface-message-highlight",
+  ];
+  const sidebarTokens = [
+    "--bg-app",
+    "--text-standard",
+    "--text-navigation",
+    "--text-subtle",
+    "--text-metadata",
+    "--surface-sidebar-selected",
+    "--text-sidebar-selected",
+  ];
+
+  for (const mode of ["light", "dark"] as const) {
+    for (const level of ["high", "touch"] as const) {
+      const base = BASELINES[`${mode}:${level}`];
+      for (const bg of bgChoices) {
+        for (const ac of accentChoices) {
+          // Baseline root vars without conversation set (for AC #13 exact equality)
+          const baseCfg = createDefaultConfig();
+          baseCfg[mode].background = bg;
+          baseCfg[mode].accent = ac;
+          const baseRootVars = resolveCascadeVars(
+            base,
+            buildThemeStylesheet(baseCfg),
+            mode,
+            level,
+            "root",
+          );
+
+          for (const conv of convColors) {
+            const cfg = createDefaultConfig();
+            cfg[mode].background = bg;
+            cfg[mode].accent = ac;
+            cfg[mode].conversation = conv;
+            const css = buildThemeStylesheet(cfg);
+
+            // AC #13: Sidebar & root tokens are 100% unchanged by conversation color
+            const rootVars = resolveCascadeVars(base, css, mode, level, "root");
+            for (const tok of sidebarTokens) {
+              assert.equal(
+                rootVars[tok],
+                baseRootVars[tok],
+                `AC13: ${mode}/${level} bg=${bg} ac=${ac} conv=${conv} mutated root ${tok}`,
+              );
+            }
+
+            // AC #12: Every conversation text role >= 4.5:1 across regular & Compact surfaces
+            const convVars = resolveCascadeVars(
+              base,
+              css,
+              mode,
+              level,
+              "conversation",
+            );
+            for (const fgTok of convTextTokens) {
+              for (const bgTok of convSurfaces) {
+                const ratio = contrastRatio(convVars[fgTok], convVars[bgTok]);
+                assert.ok(
+                  ratio >= 4.5,
+                  `AC12: ${mode}/${level} bg=${bg} ac=${ac} conv=${conv} ${fgTok}(${convVars[fgTok]}) on ${bgTok}(${convVars[bgTok]}) = ${ratio.toFixed(2)} < 4.5`,
+                );
+              }
+            }
+
+            // Links, unread dividers, mentions, reactions, selection, search/find, own bubbles
+            const extraPairs: ReadonlyArray<readonly [string, string]> = [
+              ["--text-message-link", "--surface-panel"],
+              ["--text-message-link", "--surface-message"],
+              ["--text-message-link", "--surface-composer"],
+              ["--text-message-link", "--affordance-subtle-hover"],
+              ["--text-unread-divider", "--surface-panel"],
+              ["--text-unread-divider", "--surface-message"],
+              ["--text-mention", "--affordance-mention"],
+              ["--text-mention", "--affordance-mention-hover"],
+              ["--text-reaction-self-own", "--affordance-reaction-self-own"],
+              ["--text-search-match", "--surface-search-match"],
+              ["--text-on-find-match", "--surface-find-match"],
+              ["--text-on-find-match", "--surface-find-match-active"],
+              ["--text-on-selection", "--surface-text-selection"],
+              ["--text-message-own", "--surface-message-own"],
+              ["--text-message-link-own", "--surface-message-own"],
+              ["--text-metadata-own", "--surface-message-own"],
+              ["--text-mention-own", "--surface-message-own"],
+            ];
+            for (const [fgTok, bgTok] of extraPairs) {
+              const ratio = contrastRatio(convVars[fgTok], convVars[bgTok]);
+              assert.ok(
+                ratio >= 4.5,
+                `AC12: ${mode}/${level} bg=${bg} ac=${ac} conv=${conv} ${fgTok}(${convVars[fgTok]}) on ${bgTok}(${convVars[bgTok]}) = ${ratio.toFixed(2)} < 4.5`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+// AC #14: Incoming bubbles stand off the conversation color by stock Buzz's step without collapsing.
+test("AC14: incoming bubbles stand off Conversation background by stock Buzz OKLCH step", () => {
+  for (const preset of CONVERSATION_PRESETS.light) {
+    if (!preset.hex) continue;
+    const ladder = generateConversationLadder(preset.hex, "light");
+    const dL = Math.abs(
+      hexToOklch(ladder.surfaceMessage).l - hexToOklch(ladder.surfacePanel).l,
+    );
+    const ratio = contrastRatio(ladder.surfaceMessage, ladder.surfacePanel);
+    assert.ok(
+      dL >= 0.03 && dL <= 0.055 && ratio >= 1.09,
+      `Light preset ${preset.id} (${preset.hex}): bubble ${ladder.surfaceMessage} dL=${dL.toFixed(3)}, ratio=${ratio.toFixed(2)}`,
+    );
+  }
+  for (const preset of CONVERSATION_PRESETS.dark) {
+    if (!preset.hex) continue;
+    const ladder = generateConversationLadder(preset.hex, "dark");
+    const dL = Math.abs(
+      hexToOklch(ladder.surfaceMessage).l - hexToOklch(ladder.surfacePanel).l,
+    );
+    const ratio = contrastRatio(ladder.surfaceMessage, ladder.surfacePanel);
+    assert.ok(
+      dL >= 0.05 && dL <= 0.08 && ratio >= 1.15,
+      `Dark preset ${preset.id} (${preset.hex}): bubble ${ladder.surfaceMessage} dL=${dL.toFixed(3)}, ratio=${ratio.toFixed(2)}`,
+    );
+  }
+  // Extremes & mid-tones never collapse incoming bubble into conversation backdrop
+  for (const extreme of ["#000000", "#FFFFFF", "#767676", "#808080", "#F5C518"]) {
+    const ladder = generateConversationLadder(extreme, "light");
+    assert.notEqual(ladder.surfaceMessage, ladder.surfacePanel);
+    assert.ok(
+      contrastRatio(ladder.surfaceMessage, ladder.surfacePanel) >= 1.08,
+      `Extreme ${extreme}: bubble ${ladder.surfaceMessage} collapsed into panel`,
+    );
+  }
+});
+
+// AC #15: Your-messages, Send, and link warnings measure against the conversation color with one-press fix.
+test("AC15: ownMessages, sendButton, links, and accent warnings measure against Conversation with working one-press fix", () => {
+  // Light window + Dark conversation (#1E1B18)
+  const darkOnLight = createDefaultConfig();
+  darkOnLight.light.conversation = "#1E1B18";
+  darkOnLight.light.highlights.ownMessages = "#26221F"; // invisible on dark conv
+  darkOnLight.light.highlights.sendButton = "#2B2723"; // invisible on dark composer
+  darkOnLight.light.highlights.links = "#1A2B4C"; // passes on white, fails on dark conv
+  darkOnLight.light.highlights.selectedRow = "#26221F"; // sits on light sidebar -> should pass!
+
+  const r1 = resolveModePreview(darkOnLight.light, "light");
+  assert.ok(r1.warnings.ownMessages, "ownMessages must warn against dark conversation");
+  assert.ok(r1.warnings.sendButton, "sendButton must warn against dark conversation composer");
+  assert.ok(r1.warnings.links, "links must warn against dark conversation");
+  assert.equal(
+    r1.warnings.selectedRow,
+    undefined,
+    "selectedRow sits on light sidebar and should not warn",
+  );
+
+  // Apply one-press fixes and confirm every warning clears
+  darkOnLight.light.highlights.ownMessages = r1.warnings.ownMessages.suggestedHex;
+  darkOnLight.light.highlights.sendButton = r1.warnings.sendButton.suggestedHex;
+  darkOnLight.light.highlights.links = r1.warnings.links.suggestedHex;
+  const r1Fixed = resolveModePreview(darkOnLight.light, "light");
+  assert.equal(r1Fixed.warnings.ownMessages, undefined);
+  assert.equal(r1Fixed.warnings.sendButton, undefined);
+  assert.equal(r1Fixed.warnings.links, undefined);
+
+  // Dark window + Light conversation (#FEFAEC)
+  const lightOnDark = createDefaultConfig();
+  lightOnDark.dark.conversation = "#FEFAEC";
+  lightOnDark.dark.highlights.ownMessages = "#FAF3DF";
+  lightOnDark.dark.highlights.sendButton = "#FAF3DF";
+  lightOnDark.dark.highlights.links = "#96D8E8"; // passes on #101010 dark window, fails on #FEFAEC
+
+  const r2 = resolveModePreview(lightOnDark.dark, "dark");
+  assert.ok(r2.warnings.ownMessages);
+  assert.ok(r2.warnings.sendButton);
+  assert.ok(r2.warnings.links);
+  lightOnDark.dark.highlights.ownMessages = r2.warnings.ownMessages.suggestedHex;
+  lightOnDark.dark.highlights.sendButton = r2.warnings.sendButton.suggestedHex;
+  lightOnDark.dark.highlights.links = r2.warnings.links.suggestedHex;
+  const r2Fixed = resolveModePreview(lightOnDark.dark, "dark");
+  assert.equal(r2Fixed.warnings.ownMessages, undefined);
+  assert.equal(r2Fixed.warnings.sendButton, undefined);
+  assert.equal(r2Fixed.warnings.links, undefined);
+
+  // Accent warning fires when accent blends into opposite-polarity conversation, and one-press fix clears BOTH sidebar & conversation
+  const crossAccent = createDefaultConfig();
+  crossAccent.light.conversation = "#1E1B18";
+  crossAccent.light.accent = "#26221F";
+  const r3 = resolveModePreview(crossAccent.light, "light");
+  assert.ok(r3.accentWarning, "Accent must warn when blending into dark conversation");
+  assert.ok(
+    r3.accentWarning.surfaceHex === r3.conversationSurface ||
+      r3.accentWarning.surfaceHex === r3.conversationComposer,
+    `Expected accentWarning surfaceHex to be a conversation surface, got ${r3.accentWarning.surfaceHex}`,
+  );
+  crossAccent.light.accent = r3.accentWarning.suggestedHex;
+  const r3Fixed = resolveModePreview(crossAccent.light, "light");
+  assert.equal(
+    r3Fixed.accentWarning,
+    null,
+    `Expected mid-tone fix ${crossAccent.light.accent} to clear both light sidebar and dark conversation`,
+  );
+});
+
+// AC #16: Hover, text selection, search/find matches, and jump-to-message stay visibly distinct.
+test("AC16: hover, text selection, search/find matches, and jump-to-message highlight stay visible", () => {
+  const samples = [
+    "#000000",
+    "#241C16",
+    "#191B24",
+    "#767676",
+    "#F5C518", // yellow/amber conversation triggers sky find highlights
+    "#FEFAEC",
+    "#FFFFFF",
+  ];
+  for (const conv of samples) {
+    const ladder = generateConversationLadder(conv, "light", "#1475E1");
+    assert.notEqual(ladder.surfaceMessageHover, ladder.surfaceMessage);
+    assert.ok(
+      contrastRatio(ladder.affordanceSubtleHover, ladder.surfacePanel) >= 1.12,
+      `${conv}: hover affordance too faint`,
+    );
+    assert.ok(
+      contrastRatio(ladder.surfaceTextSelection, ladder.surfacePanel) >= 4.5 &&
+        contrastRatio(ladder.textOnSelection, ladder.surfaceTextSelection) >= 15,
+      `${conv}: text selection not visible`,
+    );
+    assert.ok(
+      contrastRatio(ladder.textSearchMatch, ladder.surfaceSearchMatch) >= 4.5,
+      `${conv}: search match text contrast too low`,
+    );
+    assert.ok(
+      contrastRatio(ladder.textOnFindMatch, ladder.surfaceFindMatch) >= 7.0 &&
+        contrastRatio(ladder.textOnFindMatch, ladder.surfaceFindMatchActive) >= 7.0,
+      `${conv}: find match contrast too low`,
+    );
+    assert.notEqual(ladder.surfaceMessageHighlight, ladder.surfacePanel);
+    assert.ok(
+      contrastRatio(ladder.textStandard, ladder.surfaceMessageHighlight) >= 4.5,
+      `${conv}: jump-to-message highlight text contrast too low`,
+    );
+  }
+  // Yellow conversation specifically shifts find match away from amber to sky blue
+  const yellowLadder = generateConversationLadder("#F5C518", "light");
+  assert.equal(yellowLadder.surfaceFindMatch, "#7DD3FC");
+  assert.equal(yellowLadder.surfaceFindMatchActive, "#38BDF8");
+});
+
+// AC #17: Conversation presets structure, Preview reflection, and target sizing.
+test("AC17: Conversation presets have Same as background + 5 tints and live preview reflects independent conversation", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const presets = CONVERSATION_PRESETS[mode];
+    assert.equal(presets.length, 6);
+    assert.equal(presets[0].hex, null);
+    assert.equal(presets[0].label, "Same as background");
+    // Next 5 match Background's 5 tints exactly
+    assert.deepEqual(
+      presets.slice(1).map((p) => p.hex),
+      BACKGROUND_PRESETS[mode].slice(1).map((p) => p.hex),
+    );
+  }
+
+  // Live preview shows conversation color on chat pane while keeping sidebar/window on background
+  const cfg = createDefaultConfig();
+  cfg.light.background = "#FEFAEC";
+  cfg.light.conversation = "#191B24";
+  const resolved = resolveModePreview(cfg.light, "light");
+  assert.equal(resolved.hasCustomConversation, true);
+  assert.equal(resolved.bgApp, "#FEFAEC");
+  assert.equal(resolved.textStandard, "#000000");
+  assert.equal(resolved.conversationSurface, "#191B24");
+  assert.equal(resolved.conversationText, "#FFFFFF");
+  assert.ok(contrastRatio(resolved.conversationLinkColor, "#191B24") >= 4.5);
+});
+
+// AC #18: Copy/Paste carries conversation, Reset + Undo covers it, and built plugin leaves zero residue on disable.
+test("AC18: Copy/Paste carries Conversation, Reset+Undo restores it, and disabling built plugin cleans up cleanly", async () => {
+  const storage = createMemoryStorage();
+  const store = createCustomColorsStore(storage);
+  store.setBackground("light", "#FEFAEC");
+  store.setConversation("light", "#191B24");
+  store.setConversation("dark", "#FAF0F6");
+
+  // Copy/Paste round-trip carries both light & dark conversation values
+  const copied = serializeColorsForCopy(store.snapshot());
+  const parsed = parseCopiedColors(copied);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.config.light.conversation, "#191B24");
+    assert.equal(parsed.config.dark.conversation, "#FAF0F6");
+  }
+
+  // Invalid conversation hex in paste is rejected cleanly
+  const badConvPaste = parseCopiedColors(
+    JSON.stringify({ buzzColors: 1, light: { conversation: "not-hex" } }),
+  );
+  assert.equal(badConvPaste.ok, false);
+
+  // Reset clears conversation, Undo restores it
+  const prev = store.resetAll();
+  assert.equal(store.snapshot().light.conversation, null);
+  assert.equal(store.snapshot().dark.conversation, null);
+  assert.equal(buildThemeStylesheet(store.snapshot()), "");
+  store.replaceAll(prev);
+  assert.equal(store.snapshot().light.conversation, "#191B24");
+  assert.equal(store.snapshot().dark.conversation, "#FAF0F6");
+
+  // Emitted stylesheet targets main channel area, DMs, and open replies panel with no band between header/messages/composer
+  const css = buildThemeStylesheet(store.snapshot());
+  assert.match(css, /div:has\(> \[data-channel-history\]\)/);
+  assert.match(css, /\[data-reading-surface\]\[aria-label="Thread"\]/);
+  assert.match(css, /background-color:\s*#191B24;/);
+  assert.match(css, /background-color:\s*#FAF0F6;/);
+
+  // Built plugin cold-start + disable cleanup with conversation persisted
+  const headChildren: Array<{ id: string; textContent: string; remove: () => void }> = [];
+  const fakeDoc = {
+    documentElement: {
+      dataset: { colorMode: "light", accent: "cobalt" } as Record<string, string>,
+      classList: { contains: () => false },
+    },
+    head: {
+      appendChild(el: { id: string; textContent: string; remove: () => void }) {
+        headChildren.push(el);
+        return el;
+      },
+    },
+    body: { appendChild: (x: unknown) => x },
+    getElementById(id: string) {
+      return headChildren.find((c) => c.id === id) ?? null;
+    },
+    createElement() {
+      const el = {
+        id: "",
+        textContent: "",
+        remove() {
+          const i = headChildren.indexOf(el);
+          if (i >= 0) headChildren.splice(i, 1);
+        },
+      };
+      return el;
+    },
+  };
+
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+  (globalThis as Record<string, unknown>).window = { localStorage: storage };
+  (globalThis as Record<string, unknown>).document = fakeDoc;
+  try {
+    const mod = await import(`../plugin.js?v=${Date.now()}`);
+    const cleanups: Array<() => void> = [];
+    mod.apply({
+      react: {},
+      reflect: { get: () => undefined },
+      effect: (fn: () => void | (() => void)) => {
+        const stop = fn();
+        if (typeof stop === "function") cleanups.push(stop);
+      },
+      settingsCards: { register: () => {} },
+      shortcuts: { register: () => {} },
+    });
+    const themeEl = fakeDoc.getElementById(THEME_STYLE_ID);
+    assert.ok(themeEl);
+    assert.match(themeEl.textContent, /background-color:\s*#191B24;/);
+    for (const stop of cleanups) stop();
+    assert.equal(fakeDoc.getElementById(THEME_STYLE_ID), null);
+    assert.equal(fakeDoc.getElementById(UI_STYLE_ID), null);
+    assert.equal(headChildren.length, 0);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWindow;
+    if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDocument;
+  }
 });

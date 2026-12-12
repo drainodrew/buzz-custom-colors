@@ -377,7 +377,52 @@ function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio) {
 	if (first) return first;
 	const second = searchDirection(!preferLighter);
 	if (second) return second;
-	return deriveReadableColoredInk(highlightHex, list, primaryInk, targetRatio);
+	const scanGrid = (chroma) => {
+		let bestHex = null;
+		let bestDist = Infinity;
+		for (let i = 1; i < 96; i++) {
+			const l = i / 96;
+			const cand = oklchToHex({
+				l,
+				c: chroma,
+				h: base.h
+			});
+			if (allPass(cand)) {
+				const dist = Math.abs(l - base.l);
+				if (dist < bestDist) {
+					bestDist = dist;
+					bestHex = cand;
+				}
+			}
+		}
+		return bestHex;
+	};
+	for (const chroma of [
+		base.c,
+		Math.min(base.c, .14),
+		0
+	]) {
+		const found = scanGrid(chroma);
+		if (found) return found;
+	}
+	let fallbackHex = deriveReadableColoredInk(highlightHex, list, primaryInk, targetRatio);
+	let bestMinRatio = Math.min(...list.map((s) => contrastRatio(fallbackHex, s)));
+	for (let i = 1; i < 96; i++) {
+		const l = i / 96;
+		for (const chroma of [base.c, 0]) {
+			const cand = oklchToHex({
+				l,
+				c: chroma,
+				h: base.h
+			});
+			const minR = Math.min(...list.map((s) => contrastRatio(cand, s)));
+			if (minR > bestMinRatio) {
+				bestMinRatio = minR;
+				fallbackHex = cand;
+			}
+		}
+	}
+	return fallbackHex;
 }
 /** Generates a 12-step OKLCH accent ramp compatible with Buzz's tokens.css contract. */
 function generateAccentRamp(seedHex, mode, surfaceHex) {
@@ -596,6 +641,198 @@ function generateBackgroundLadder(bgHex, _mode) {
 		textInverse,
 		textureDotsColor: mixHex(bgApp, isDarkSurface ? WHITE : BLACK, .06),
 		primaryInk
+	};
+}
+function hueDistance(a, b) {
+	const diff = Math.abs(((a - b) % 360 + 360) % 360);
+	return Math.min(diff, 360 - diff);
+}
+/**
+* Generates an independent surface, bubble, highlight, and readable text ladder
+* rooted directly at the user's chosen conversation background hex.
+*
+* Guarantees:
+* - Incoming bubbles stand off surfacePanel by stock Buzz's OKLCH step (~-0.040 light / +0.063 dark),
+*   flipping direction only near mid-tone contrast boundaries so the bubble never collapses into the backdrop.
+* - Every text token (body, subtle, metadata, dividers, system lines, reactions, code, quotes, search)
+*   measures >= 4.5:1 against every conversation surface in both regular and Compact modes.
+* - Hover, text selection, search/find matches, and jump-to-message highlights stay visibly distinct.
+*/
+function generateConversationLadder(convHex, _mode, accentHex) {
+	const surfacePanel = convHex.toUpperCase();
+	const base = hexToOklch(surfacePanel);
+	const primaryInk = bestInk(surfacePanel);
+	const isDarkSurface = primaryInk === WHITE;
+	const stepAtL = (targetL, chromaFactor = .85) => {
+		return ensureSurfaceContrast(oklchToHex({
+			l: clamp(targetL, .04, .995),
+			c: base.c * chromaFactor,
+			h: base.h
+		}), primaryInk, 4.6);
+	};
+	const step = (dl, chromaFactor = .85) => stepAtL(base.l + dl, chromaFactor);
+	const walkDistinct = (startDl, chromaFactor, minDeltaL, minContrast) => {
+		const dir = startDl >= 0 ? 1 : -1;
+		const first = step(startDl, chromaFactor);
+		if (Math.abs(hexToOklch(first).l - base.l) >= minDeltaL && contrastRatio(first, surfacePanel) >= minContrast) return first;
+		for (let mag = Math.abs(startDl) + .015; mag <= .36; mag += .015) {
+			const targetL = base.l + dir * mag;
+			if (targetL < .04 || targetL > .995) break;
+			const cand = stepAtL(targetL, chromaFactor);
+			if (Math.abs(hexToOklch(cand).l - base.l) >= minDeltaL && contrastRatio(cand, surfacePanel) >= minContrast) return cand;
+		}
+		return null;
+	};
+	const stepDistinct = (preferredDl, fallbackDl, chromaFactor = .78, minDeltaL = .025, minContrast = 1.07) => {
+		return walkDistinct(preferredDl, chromaFactor, minDeltaL, minContrast) ?? walkDistinct(fallbackDl, chromaFactor, minDeltaL, minContrast) ?? step(fallbackDl, chromaFactor);
+	};
+	const surfaceMessage = isDarkSurface ? stepDistinct(.063, -.063, .75, .03, 1.12) : stepDistinct(-.04, .04, .75, .022, 1.08);
+	const msgL = hexToOklch(surfaceMessage).l;
+	const bubbleDir = msgL >= base.l ? 1 : -1;
+	const surfaceMessageHover = stepAtL(msgL + bubbleDir * (isDarkSurface ? .032 : .025), .75);
+	const surfaceMessageRaised = isDarkSurface ? stepAtL(msgL + bubbleDir * .042, .72) : surfaceMessage;
+	const surfaceMessageRaisedHover = isDarkSurface ? stepAtL(msgL + bubbleDir * .068, .72) : surfaceMessageHover;
+	const surfaceComposer = isDarkSurface ? stepDistinct(.038, -.038, .78, .02, 1.07) : surfacePanel;
+	const surfacePopover = isDarkSurface ? stepAtL(msgL + bubbleDir * .025, .78) : surfacePanel;
+	const surfaceInset = step(bubbleDir * (isDarkSurface ? .025 : .024), .88);
+	const surfaceInsetSubtle = step(bubbleDir * (isDarkSurface ? .038 : .014), .85);
+	const surfaceSheetCard = mixHex(surfaceMessage, surfacePanel, .5);
+	const borderStandard = oklchToHex({
+		l: clamp(base.l + (isDarkSurface ? .17 : -.14), .14, .88),
+		c: base.c * .55,
+		h: base.h
+	});
+	const borderMessageThread = oklchToHex({
+		l: clamp(base.l + (isDarkSurface ? .22 : -.18), .18, .84),
+		c: base.c * .55,
+		h: base.h
+	});
+	const borderProminent = oklchToHex({
+		l: clamp(base.l + (isDarkSurface ? .32 : -.28), .24, .78),
+		c: base.c * .4,
+		h: base.h
+	});
+	const affordanceSubtle = stepDistinct(isDarkSurface ? .075 : -.044, isDarkSurface ? -.075 : .044, .8, .025, 1.08);
+	const affordanceSubtleHover = stepDistinct(isDarkSurface ? .12 : -.08, isDarkSurface ? -.12 : .08, .8, .045, 1.15);
+	const affordanceSubtlePressed = stepDistinct(isDarkSurface ? .15 : -.11, isDarkSurface ? -.15 : .11, .8, .055, 1.2);
+	const affordanceSelected = stepDistinct(isDarkSurface ? .13 : -.085, isDarkSurface ? -.13 : .085, .75, .045, 1.15);
+	const affordanceReaction = stepDistinct(isDarkSurface ? .095 : -.062, isDarkSurface ? -.095 : .062, .75, .032, 1.12);
+	const affordanceMention = stepDistinct(isDarkSurface ? .11 : -.072, isDarkSurface ? -.11 : .072, .78, .036, 1.13);
+	const affordanceMentionHover = stepDistinct(isDarkSurface ? .145 : -.102, isDarkSurface ? -.145 : .102, .78, .048, 1.18);
+	const affordanceChrome = isDarkSurface ? affordanceSubtle : stepDistinct(-.055, .055, .8, .028, 1.09);
+	const affordanceChromeHover = affordanceSubtleHover;
+	const affordanceFloatingControl = stepDistinct(isDarkSurface ? .155 : -.062, isDarkSurface ? -.155 : .062, .72, .04, 1.12);
+	const affordanceFloatingControlHover = stepDistinct(isDarkSurface ? .19 : -.092, isDarkSurface ? -.19 : .092, .72, .05, 1.18);
+	const affordanceFloatingControlPressed = stepDistinct(isDarkSurface ? .22 : -.122, isDarkSurface ? -.22 : .122, .72, .06, 1.22);
+	const accentOklch = hexToOklch(accentHex ?? "#1475E1");
+	const highlightHue = accentOklch.c >= .025 ? accentOklch.h : 250;
+	const candidateHighlight = ensureSurfaceContrast(oklchToHex({
+		l: isDarkSurface ? clamp(base.l + .14, .2, .42) : clamp(base.l - .08, .78, .93),
+		c: .075,
+		h: highlightHue
+	}), primaryInk, 4.6);
+	const surfaceMessageHighlight = contrastRatio(candidateHighlight, surfacePanel) >= 1.15 || base.c < .03 && hexToOklch(candidateHighlight).c >= .05 ? candidateHighlight : ensureSurfaceContrast(oklchToHex({
+		l: isDarkSurface ? clamp(base.l - .14, .06, .36) : clamp(base.l + .1, .82, .98),
+		c: .08,
+		h: highlightHue
+	}), primaryInk, 4.6);
+	const affordanceMessageHighlight = isDarkSurface ? "rgb(255 255 255 / 18%)" : "rgb(0 0 0 / 12%)";
+	const isAmberConversation = base.c > .04 && hueDistance(base.h, 82) < 42;
+	const searchHue = isAmberConversation ? 230 : 82;
+	const candidateSearch = ensureSurfaceContrast(oklchToHex({
+		l: isDarkSurface ? clamp(base.l + .16, .22, .44) : clamp(base.l - .07, .78, .93),
+		c: .11,
+		h: searchHue
+	}), primaryInk, 4.6);
+	const surfaceSearchMatch = contrastRatio(candidateSearch, surfacePanel) >= 1.15 || hueDistance(hexToOklch(candidateSearch).h, base.h) >= 45 ? candidateSearch : ensureSurfaceContrast(oklchToHex({
+		l: isDarkSurface ? clamp(base.l - .14, .06, .35) : clamp(base.l + .1, .82, .97),
+		c: .11,
+		h: searchHue
+	}), primaryInk, 4.6);
+	const surfaceFindMatch = isAmberConversation ? "#7DD3FC" : "#FFE082";
+	const surfaceFindMatchActive = isAmberConversation ? "#38BDF8" : "#FF9E44";
+	const textOnFindMatch = BLACK;
+	const surfaceTextSelection = primaryInk;
+	const textOnSelection = primaryInk === "#000000" ? WHITE : BLACK;
+	const allConvSurfaces = [
+		surfacePanel,
+		surfaceComposer,
+		surfacePopover,
+		surfaceInset,
+		surfaceInsetSubtle,
+		surfaceSheetCard,
+		surfaceMessage,
+		surfaceMessageHover,
+		surfaceMessageRaised,
+		affordanceSubtle,
+		affordanceSubtleHover,
+		affordanceSelected,
+		affordanceReaction,
+		affordanceMention,
+		affordanceMentionHover,
+		surfaceMessageHighlight
+	];
+	const textStandard = primaryInk;
+	const textInverse = primaryInk === "#000000" ? WHITE : BLACK;
+	const textSubtle = deriveReadableInk(allConvSurfaces, primaryInk, .24, 4.55);
+	const textMetadata = deriveReadableInk(allConvSurfaces, primaryInk, .34, 4.55);
+	const textQuietControl = deriveReadableInk(allConvSurfaces, primaryInk, .38, 4.55);
+	const textUnavailable = deriveReadableInk(allConvSurfaces, primaryInk, .48, 3.05);
+	return {
+		surfacePanel,
+		surfaceComposer,
+		surfacePopover,
+		surfaceInset,
+		surfaceInsetSubtle,
+		surfaceSheetCard,
+		surfaceMessage,
+		surfaceMessageHover,
+		surfaceMessageRaised,
+		surfaceMessageRaisedHover,
+		surfaceMessageHighlight,
+		surfaceSearchMatch,
+		surfaceFindMatch,
+		surfaceFindMatchActive,
+		surfaceTextSelection,
+		textOnSelection,
+		textOnFindMatch,
+		borderStandard,
+		borderMessageThread,
+		borderProminent,
+		borderFocus: primaryInk,
+		affordanceSubtle,
+		affordanceSubtleHover,
+		affordanceSubtlePressed,
+		affordanceSelected,
+		affordanceReaction,
+		affordanceMention,
+		affordanceMentionHover,
+		affordanceMessageHighlight,
+		affordanceChrome,
+		affordanceChromeHover,
+		affordanceFloatingControl,
+		affordanceFloatingControlHover,
+		affordanceFloatingControlPressed,
+		textStandard,
+		textSubtle,
+		textMetadata,
+		textQuietControl,
+		textUnavailable,
+		textDisabled: textUnavailable,
+		textDanger: deriveReadableColoredInk(isDarkSurface ? "#FFD1D9" : "#641723", allConvSurfaces, primaryInk, 4.55),
+		textCallLeave: deriveReadableColoredInk(isDarkSurface ? "#FF9592" : "#B91C1C", allConvSurfaces, primaryInk, 4.55),
+		textWarning: deriveReadableColoredInk(isDarkSurface ? "#FFE7B3" : "#4F3422", allConvSurfaces, primaryInk, 4.55),
+		textSuccess: deriveReadableColoredInk(isDarkSurface ? "#B1F1CB" : "#193B2D", allConvSurfaces, primaryInk, 4.55),
+		textSearchMatch: deriveReadableColoredInk(isDarkSurface ? isAmberConversation ? "#C2E6FF" : "#FFE7B3" : isAmberConversation ? "#113264" : "#4F3422", [...allConvSurfaces, surfaceSearchMatch], primaryInk, 4.55),
+		textCategoricalPurple: deriveReadableColoredInk(isDarkSurface ? "#ECD9FA" : "#402060", allConvSurfaces, primaryInk, 4.55),
+		textCategoricalBlue: deriveReadableColoredInk(isDarkSurface ? "#C2E6FF" : "#113264", allConvSurfaces, primaryInk, 4.55),
+		textCategoricalGreen: deriveReadableColoredInk(isDarkSurface ? "#B1F1CB" : "#193B2D", allConvSurfaces, primaryInk, 4.55),
+		textCategoricalAmber: deriveReadableColoredInk(isDarkSurface ? "#FFE7B3" : "#4F3422", allConvSurfaces, primaryInk, 4.55),
+		textInverse,
+		scrollbarThumb: borderProminent,
+		scrollbarThumbQuiet: borderStandard,
+		primaryInk,
+		isDarkSurface
 	};
 }
 // src/PickerPopover.tsx
@@ -1106,18 +1343,18 @@ function createPreview(React) {
 		}, /* @__PURE__ */ React.createElement("span", null, "help"))), /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-preview-chat",
 			style: {
-				backgroundColor: resolved.surfacePanel,
-				border: `1px solid ${resolved.borderStandard}`
+				backgroundColor: resolved.conversationSurface,
+				border: `1px solid ${resolved.conversationBorder}`
 			},
 			"aria-hidden": "true"
 		}, /* @__PURE__ */ React.createElement("div", { className: "bcc-preview-messages" }, /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-preview-bubble bcc-preview-bubble-received",
 			style: {
-				backgroundColor: resolved.surfaceMessage,
-				color: resolved.textStandard
+				backgroundColor: resolved.conversationMessage,
+				color: resolved.conversationText
 			}
 		}, /* @__PURE__ */ React.createElement("span", null, "Photos are in "), /* @__PURE__ */ React.createElement("span", { style: {
-			color: resolved.linkColor,
+			color: resolved.conversationLinkColor,
 			textDecoration: "underline",
 			textUnderlineOffset: "2px"
 		} }, "the folder"), showNumbers && /* @__PURE__ */ React.createElement("span", {
@@ -1141,16 +1378,16 @@ function createPreview(React) {
 		}, "2")), /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-preview-bubble bcc-preview-bubble-received",
 			style: {
-				backgroundColor: resolved.surfaceMessage,
-				color: resolved.textStandard
+				backgroundColor: resolved.conversationMessage,
+				color: resolved.conversationText
 			}
 		}, /* @__PURE__ */ React.createElement("span", null, "See you at 2"))), /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-preview-composer",
 			style: {
-				backgroundColor: resolved.surfaceComposer,
-				border: `1px solid ${resolved.borderStandard}`
+				backgroundColor: resolved.conversationComposer,
+				border: `1px solid ${resolved.conversationBorder}`
 			}
-		}, /* @__PURE__ */ React.createElement("span", { style: { color: resolved.textSubtle } }, "Message"), /* @__PURE__ */ React.createElement("span", {
+		}, /* @__PURE__ */ React.createElement("span", { style: { color: resolved.conversationTextSubtle } }, "Message"), /* @__PURE__ */ React.createElement("span", {
 			className: "bcc-preview-send",
 			style: {
 				backgroundColor: resolved.sendButtonFill,
@@ -1271,6 +1508,24 @@ var BACKGROUND_PRESETS = {
 			previewHex: "#1E3029"
 		}
 	]
+};
+/**
+* Conversation presets: "Same as background" (null) followed by the exact same
+* Light/Dark tints as Background.
+*/
+var CONVERSATION_PRESETS = {
+	light: [{
+		id: "same",
+		label: "Same as background",
+		hex: null,
+		previewHex: "#FFFFFF"
+	}, ...BACKGROUND_PRESETS.light.slice(1)],
+	dark: [{
+		id: "same",
+		label: "Same as background",
+		hex: null,
+		previewHex: "#1A1A1A"
+	}, ...BACKGROUND_PRESETS.dark.slice(1)]
 };
 /**
 * Canonical Buzz Accent presets (matching ACCENTS in shared/design-system/tokens/brand.ts
@@ -1463,6 +1718,7 @@ function createEmptyHighlights() {
 function createDefaultModePalette() {
 	return {
 		background: null,
+		conversation: null,
 		accent: null,
 		highlights: createEmptyHighlights()
 	};
@@ -1476,7 +1732,7 @@ function createDefaultConfig() {
 	};
 }
 function isModeCustomized(palette) {
-	if (palette.background !== null || palette.accent !== null) return true;
+	if (palette.background !== null || palette.conversation !== null || palette.accent !== null) return true;
 	return HIGHLIGHT_KEYS.some((key) => palette.highlights[key] !== null);
 }
 function isAnyCustomized(config) {
@@ -1492,6 +1748,7 @@ function sanitizeModePalette(raw) {
 	const result = createDefaultModePalette();
 	if (!isPlainObject(raw)) return result;
 	result.background = normalizeHexOrNull(raw.background);
+	result.conversation = normalizeHexOrNull(raw.conversation);
 	result.accent = normalizeHexOrNull(raw.accent);
 	if (isPlainObject(raw.highlights)) for (const key of HIGHLIGHT_KEYS) result.highlights[key] = normalizeHexOrNull(raw.highlights[key]);
 	return result;
@@ -1521,6 +1778,7 @@ function serializeColorsForCopy(config) {
 	const packMode = (palette) => {
 		const out = {};
 		if (palette.background) out.bg = palette.background;
+		if (palette.conversation) out.conversation = palette.conversation;
 		if (palette.accent) out.accent = palette.accent;
 		const hl = {};
 		for (const key of HIGHLIGHT_KEYS) {
@@ -1544,6 +1802,9 @@ var ALLOWED_TOP_KEYS = /* @__PURE__ */ new Set([
 var ALLOWED_MODE_KEYS = /* @__PURE__ */ new Set([
 	"bg",
 	"background",
+	"conversation",
+	"threadBg",
+	"threadBackground",
 	"accent",
 	"highlights"
 ]);
@@ -1574,6 +1835,19 @@ function parseModeStrict(raw, modeName) {
 			error: `Invalid ${modeName} background color "${bgRaw}".`
 		};
 		palette.background = parsed.hex;
+	}
+	const convRaw = raw.conversation !== void 0 ? raw.conversation : raw.threadBg !== void 0 ? raw.threadBg : raw.threadBackground;
+	if (convRaw !== void 0 && convRaw !== null) {
+		if (typeof convRaw !== "string") return {
+			ok: false,
+			error: `Invalid ${modeName} conversation color.`
+		};
+		const parsed = parseHex(convRaw);
+		if (!parsed.ok) return {
+			ok: false,
+			error: `Invalid ${modeName} conversation color "${convRaw}".`
+		};
+		palette.conversation = parsed.hex;
 	}
 	if (raw.accent !== void 0 && raw.accent !== null) {
 		if (typeof raw.accent !== "string") return {
@@ -1646,6 +1920,7 @@ function parseCopiedColors(rawText, existingRecent = []) {
 	let recent = [...existingRecent];
 	for (const palette of [light.palette, dark.palette]) {
 		if (palette.background) recent = addRecentColor(recent, palette.background);
+		if (palette.conversation) recent = addRecentColor(recent, palette.conversation);
 		if (palette.accent) recent = addRecentColor(recent, palette.accent);
 		for (const key of HIGHLIGHT_KEYS) {
 			const val = palette.highlights[key];
@@ -1667,13 +1942,16 @@ function parseCopiedColors(rawText, existingRecent = []) {
 * shared between SettingsPanel warnings and PickerPopover live contrast status.
 */
 function getHighlightCheckSurfaces(key, resolved) {
-	if (key === "links") return [
-		resolved.surfacePanel,
-		resolved.surfaceMessage,
-		resolved.bgApp
-	];
-	if (key === "ownMessages") return [resolved.surfacePanel];
-	if (key === "sendButton") return [resolved.surfaceComposer];
+	if (key === "links") {
+		if (resolved.hasCustomConversation) return [resolved.conversationSurface, resolved.conversationMessage];
+		return [
+			resolved.surfacePanel,
+			resolved.surfaceMessage,
+			resolved.bgApp
+		];
+	}
+	if (key === "ownMessages") return [resolved.conversationSurface];
+	if (key === "sendButton") return [resolved.conversationComposer];
 	return [resolved.bgApp];
 }
 /**
@@ -1681,11 +1959,13 @@ function getHighlightCheckSurfaces(key, resolved) {
 * highlights that follow the accent: selected row, own bubble, Send, unread badge).
 */
 function getAccentCheckSurfaces(resolved) {
-	return [
+	const out = [];
+	for (const s of [
 		resolved.bgApp,
-		resolved.surfacePanel,
-		resolved.surfaceComposer
-	];
+		resolved.conversationSurface,
+		resolved.conversationComposer
+	]) if (!out.includes(s)) out.push(s);
+	return out;
 }
 /**
 * Resolves the concrete preview colors and contrast warnings for a mode
@@ -1703,6 +1983,14 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 	const textSubtle = ladder ? ladder.textSubtle : stock.textSubtle;
 	const accentHex = palette.accent ?? hostAccentHex ?? stock.defaultAccent;
 	const accentRamp = generateAccentRamp(accentHex, mode, surfacePanel);
+	const hasCustomConversation = palette.conversation !== null;
+	const convLadder = palette.conversation ? generateConversationLadder(palette.conversation, mode, accentHex) : null;
+	const conversationSurface = convLadder ? convLadder.surfacePanel : surfacePanel;
+	const conversationComposer = convLadder ? convLadder.surfaceComposer : surfaceComposer;
+	const conversationMessage = convLadder ? convLadder.surfaceMessage : surfaceMessage;
+	const conversationBorder = convLadder ? convLadder.borderStandard : borderStandard;
+	const conversationText = convLadder ? convLadder.textStandard : textStandard;
+	const conversationTextSubtle = convLadder ? convLadder.textSubtle : textSubtle;
 	const selectedRowFill = palette.highlights.selectedRow ?? accentHex;
 	const selectedRowText = bestInk(selectedRowFill);
 	const ownMessageFill = palette.highlights.ownMessages ?? accentHex;
@@ -1715,19 +2003,29 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 		surfaceMessage,
 		surfaceComposer
 	], 4.55);
+	const conversationLinkColor = palette.highlights.links ? palette.highlights.links : convLadder ? deriveReadableLinkColor(accentRamp.steps[8], [
+		convLadder.surfacePanel,
+		convLadder.surfaceMessage,
+		convLadder.surfaceComposer,
+		convLadder.affordanceSubtleHover
+	], 4.55) : linkColor;
 	const unreadBadgeFill = palette.highlights.unreadBadges ?? accentHex;
 	const unreadBadgeText = bestInk(unreadBadgeFill);
 	const surfaceRef = {
 		bgApp,
 		surfacePanel,
 		surfaceComposer,
-		surfaceMessage
+		surfaceMessage,
+		hasCustomConversation,
+		conversationSurface,
+		conversationComposer,
+		conversationMessage
 	};
 	const effectiveByKey = {
 		selectedRow: selectedRowFill,
 		ownMessages: ownMessageFill,
 		sendButton: sendButtonFill,
-		links: linkColor,
+		links: conversationLinkColor,
 		unreadBadges: unreadBadgeFill
 	};
 	const warnings = {};
@@ -1793,6 +2091,14 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 		borderStandard,
 		textStandard,
 		textSubtle,
+		hasCustomConversation,
+		conversationSurface,
+		conversationComposer,
+		conversationMessage,
+		conversationBorder,
+		conversationText,
+		conversationTextSubtle,
+		conversationLinkColor,
 		accentHex,
 		selectedRowFill,
 		selectedRowText,
@@ -1853,6 +2159,13 @@ function createCustomColorsStore(storage) {
 			updateMode(mode, (p) => ({
 				...p,
 				background: norm
+			}), record && norm ? norm : null);
+		},
+		setConversation: (mode, hex, record = false) => {
+			const norm = hex ? normalizeHexOrNull(hex) : null;
+			updateMode(mode, (p) => ({
+				...p,
+				conversation: norm
 			}), record && norm ? norm : null);
 		},
 		setAccent: (mode, hex, record = false) => {
@@ -1920,6 +2233,7 @@ function createSettingsPanel(React, deps) {
 		const [pasteDraft, setPasteDraft] = React.useState("");
 		const [status, setStatus] = React.useState(null);
 		const bgSwatchesRef = React.useRef([]);
+		const convSwatchesRef = React.useRef([]);
 		const accentSwatchesRef = React.useRef([]);
 		const highlightButtonsRef = React.useRef({});
 		const pasteInputRef = React.useRef(null);
@@ -1935,12 +2249,15 @@ function createSettingsPanel(React, deps) {
 			});
 		}, []);
 		const bgPresets = BACKGROUND_PRESETS[editMode];
+		const convPresets = CONVERSATION_PRESETS[editMode];
 		const accentPresets = ACCENT_PRESETS[editMode];
 		const hostAccentHex = deps.getHostAccentHex(editMode);
 		const resolved = resolveModePreview(palette, editMode, hostAccentHex);
 		const bgIsCustom = palette.background !== null && !bgPresets.some((preset) => preset.hex?.toUpperCase() === palette.background?.toUpperCase());
+		const convIsCustom = palette.conversation !== null && !convPresets.some((preset) => preset.hex?.toUpperCase() === palette.conversation?.toUpperCase());
 		const accentIsCustom = palette.accent !== null && !accentPresets.some((preset) => preset.hex?.toUpperCase() === palette.accent?.toUpperCase());
 		const activeBgIndex = bgIsCustom ? bgPresets.length : Math.max(0, bgPresets.findIndex((p) => p.hex === null ? palette.background === null : p.hex.toUpperCase() === palette.background?.toUpperCase()));
+		const activeConvIndex = convIsCustom ? convPresets.length : Math.max(0, convPresets.findIndex((p) => p.hex === null ? palette.conversation === null : p.hex.toUpperCase() === palette.conversation?.toUpperCase()));
 		const activeAccentIndex = accentIsCustom ? accentPresets.length : accentPresets.findIndex((p) => palette.accent === null ? p.hex?.toUpperCase() === hostAccentHex.toUpperCase() : p.hex?.toUpperCase() === palette.accent.toUpperCase());
 		const closePicker = React.useCallback(() => {
 			const returnTarget = pickerAnchor;
@@ -2028,6 +2345,10 @@ function createSettingsPanel(React, deps) {
 			pickerValue = palette.background ?? resolved.bgApp;
 			pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} background color`;
 			pickerOnChange = (hex, commit) => deps.store.setBackground(editMode, hex, commit);
+		} else if (pickerTarget?.kind === "conversation") {
+			pickerValue = palette.conversation ?? resolved.conversationSurface;
+			pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} conversation color`;
+			pickerOnChange = (hex, commit) => deps.store.setConversation(editMode, hex, commit);
 		} else if (pickerTarget?.kind === "accent") {
 			pickerValue = palette.accent ?? resolved.accentHex;
 			pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} accent color`;
@@ -2039,7 +2360,7 @@ function createSettingsPanel(React, deps) {
 		} else if (pickerTarget?.kind === "highlight") {
 			const def = HIGHLIGHTS.find((h) => h.key === pickerTarget.key);
 			const currentOverride = palette.highlights[def.key];
-			pickerValue = currentOverride ?? (def.key === "links" ? resolved.linkColor : resolved.accentHex);
+			pickerValue = currentOverride ?? (def.key === "links" ? resolved.conversationLinkColor : resolved.accentHex);
 			pickerLabel = `${def.label} color`;
 			pickerSurfaceForWarning = {
 				surfaces: getHighlightCheckSurfaces(def.key, resolved),
@@ -2131,6 +2452,54 @@ function createSettingsPanel(React, deps) {
 		}, bgIsCustom && palette.background ? /* @__PURE__ */ React.createElement("span", {
 			className: "bcc-swatch-inner",
 			style: { backgroundColor: palette.background }
+		}) : /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "+")))), /* @__PURE__ */ React.createElement("div", { className: "bcc-section" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h3", { className: "bcc-section-label" }, "Conversation"), /* @__PURE__ */ React.createElement("p", { className: "bcc-section-hint" }, "Behind messages in channels, DMs and replies.")), /* @__PURE__ */ React.createElement("div", {
+			className: "bcc-swatch-row",
+			role: "radiogroup",
+			"aria-label": `${editMode === "dark" ? "Dark" : "Light"} conversation color`
+		}, convPresets.map((preset, idx) => {
+			const checked = activeConvIndex === idx;
+			const swatchFill = preset.hex === null ? resolved.surfacePanel : preset.previewHex;
+			return /* @__PURE__ */ React.createElement("button", {
+				key: preset.id,
+				ref: (el) => {
+					convSwatchesRef.current[idx] = el;
+				},
+				type: "button",
+				role: "radio",
+				"aria-checked": checked,
+				"aria-label": preset.hex === null ? `Same as background (${resolved.surfacePanel})` : `${preset.label} conversation (${preset.hex})`,
+				title: preset.label,
+				tabIndex: checked ? 0 : -1,
+				className: "bcc-swatch",
+				onClick: () => {
+					deps.store.setConversation(editMode, preset.hex);
+					setPickerTarget(null);
+				},
+				onKeyDown: (event) => handleSwatchRadioKeyDown(event, idx, convPresets.length + 1, convSwatchesRef, (nextIdx) => {
+					if (nextIdx < convPresets.length) deps.store.setConversation(editMode, convPresets[nextIdx].hex);
+				})
+			}, /* @__PURE__ */ React.createElement("span", {
+				className: "bcc-swatch-inner",
+				style: { backgroundColor: swatchFill }
+			}));
+		}), /* @__PURE__ */ React.createElement("button", {
+			ref: (el) => {
+				convSwatchesRef.current[convPresets.length] = el;
+			},
+			type: "button",
+			role: "radio",
+			"aria-checked": convIsCustom,
+			"aria-label": convIsCustom && palette.conversation ? `Custom conversation color ${palette.conversation}, open color picker` : "Choose custom conversation color",
+			title: convIsCustom && palette.conversation ? `Custom (${palette.conversation})` : "Choose any conversation color",
+			tabIndex: convIsCustom ? 0 : -1,
+			className: convIsCustom ? "bcc-swatch" : "bcc-swatch bcc-swatch-plus",
+			onClick: (event) => openPicker({ kind: "conversation" }, event.currentTarget),
+			onKeyDown: (event) => handleSwatchRadioKeyDown(event, convPresets.length, convPresets.length + 1, convSwatchesRef, (nextIdx) => {
+				if (nextIdx < convPresets.length) deps.store.setConversation(editMode, convPresets[nextIdx].hex);
+			})
+		}, convIsCustom && palette.conversation ? /* @__PURE__ */ React.createElement("span", {
+			className: "bcc-swatch-inner",
+			style: { backgroundColor: palette.conversation }
 		}) : /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "+")))), /* @__PURE__ */ React.createElement("div", { className: "bcc-section" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h3", { className: "bcc-section-label" }, "Accent"), /* @__PURE__ */ React.createElement("p", { className: "bcc-section-hint" }, "Your messages, Send and selected rows.")), /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-swatch-row",
 			role: "radiogroup",
@@ -2182,7 +2551,7 @@ function createSettingsPanel(React, deps) {
 		}) : /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "+"))), resolved.accentWarning && /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-warning-banner",
 			role: "status"
-		}, /* @__PURE__ */ React.createElement("span", null, "Hard to see on this background (", formatContrast(resolved.accentWarning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
+		}, /* @__PURE__ */ React.createElement("span", null, resolved.hasCustomConversation && resolved.accentWarning.surfaceHex !== resolved.bgApp ? "Hard to see on this conversation" : "Hard to see on this background", " ", "(", formatContrast(resolved.accentWarning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
 			type: "button",
 			className: "bcc-fix-btn",
 			onClick: () => {
@@ -2214,8 +2583,9 @@ function createSettingsPanel(React, deps) {
 			}
 		}, "Use the accent for all")), highlightsOpen && /* @__PURE__ */ React.createElement("div", { className: "bcc-highlights-list" }, HIGHLIGHTS.map((def) => {
 			const customHex = palette.highlights[def.key];
-			const effectiveHex = customHex ?? (def.key === "links" ? resolved.linkColor : resolved.accentHex);
+			const effectiveHex = customHex ?? (def.key === "links" ? resolved.conversationLinkColor : resolved.accentHex);
 			const warning = resolved.warnings[def.key];
+			const isConversationRole = def.key === "ownMessages" || def.key === "sendButton" || def.key === "links";
 			return /* @__PURE__ */ React.createElement("div", {
 				key: def.key,
 				className: "bcc-highlight-item"
@@ -2241,7 +2611,7 @@ function createSettingsPanel(React, deps) {
 			}), /* @__PURE__ */ React.createElement("span", null, customHex ?? "Accent")), /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "⌄"))), warning && /* @__PURE__ */ React.createElement("div", {
 				className: "bcc-warning-banner",
 				role: "status"
-			}, /* @__PURE__ */ React.createElement("span", null, "Hard to see on this background (", formatContrast(warning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
+			}, /* @__PURE__ */ React.createElement("span", null, resolved.hasCustomConversation && isConversationRole ? "Hard to see on this conversation" : "Hard to see on this background", " ", "(", formatContrast(warning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
 				type: "button",
 				className: "bcc-fix-btn",
 				onClick: () => {
@@ -2344,6 +2714,36 @@ function modeSelectors(mode) {
 function levelSelectors(mode, level) {
 	return [`html:root[data-color-mode="${mode}"][data-color-level="${level}"]`, `html:root[data-color-mode="${mode}"][data-color-level="${level}"][data-accent]`].join(",\n");
 }
+function conversationSurfaceSelectors(mode, level) {
+	const prefix = level ? `html:root[data-color-mode="${mode}"][data-color-level="${level}"]` : `html:root[data-color-mode="${mode}"]`;
+	return [
+		`${prefix} div:has(> [data-channel-history])`,
+		`${prefix} [data-reading-surface][aria-label="Thread"]`,
+		`${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller])`,
+		`${prefix} [data-channel-timeline]`,
+		`${prefix} [data-thread-history-frame]`,
+		`${prefix} [data-message-scroller]`
+	].join(",\n");
+}
+function conversationBackdropSelectors(mode) {
+	const prefix = `html:root[data-color-mode="${mode}"]`;
+	return [
+		`${prefix} div:has(> [data-channel-history])`,
+		`${prefix} [data-reading-surface][aria-label="Thread"]`,
+		`${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller])`,
+		`${prefix} [data-channel-timeline]:not([data-channel-history] *, [data-reading-surface] *)`,
+		`${prefix} [data-thread-history-frame]:not([data-channel-history] *, [data-reading-surface] *)`,
+		`${prefix} [data-message-scroller]:not([data-channel-history] *, [data-reading-surface] *)`
+	].join(",\n");
+}
+function conversationComposerSelectors(mode) {
+	const prefix = `html:root[data-color-mode="${mode}"]`;
+	return [
+		`${prefix} div:has(> [data-channel-history]) [data-composer-surface]`,
+		`${prefix} [data-reading-surface][aria-label="Thread"] [data-composer-surface]`,
+		`${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller]) [data-composer-surface]`
+	].join(",\n");
+}
 function buildModeCss(mode, palette, hostAccentHex) {
 	if (!isModeCustomized(palette)) return "";
 	const vars = [];
@@ -2415,13 +2815,114 @@ function buildModeCss(mode, palette, hostAccentHex) {
 	if (links) {
 		const ramp = generateAccentRamp(links, mode, refPanel);
 		const ink = bestInk(links);
-		vars.push(`--text-message-link: ${links};`, `--text-link: ${links};`, `--accent-link: ${links};`, `--accent-link-hover: ${ramp.linkHover};`, `--affordance-link-hover: ${ramp.linkHover};`, `--affordance-mention-self: ${links};`, `--affordance-mention-self-hover: ${ramp.steps[9]};`, `--text-mention-self: ${ink};`);
+		const rootLink = palette.conversation && (contrastRatio(links, refBgApp) < 4.5 || contrastRatio(links, refPanel) < 4.5) ? deriveReadableLinkColor(links, [refBgApp, refPanel], 4.55) : links;
+		vars.push(`--text-message-link: ${rootLink};`, `--text-link: ${rootLink};`, `--accent-link: ${rootLink};`, `--accent-link-hover: ${ramp.linkHover};`, `--affordance-link-hover: ${ramp.linkHover};`, `--affordance-mention-self: ${links};`, `--affordance-mention-self-hover: ${ramp.steps[9]};`, `--text-mention-self: ${ink};`);
 	}
 	if (unreadBadges) {
 		const ramp = generateAccentRamp(unreadBadges, mode, refPanel);
 		const ink = bestInk(unreadBadges);
 		vars.push(`--surface-corner-count: ${unreadBadges};`, `--text-corner-count: ${ink};`, `--text-unread-divider: ${unreadBadges};`, `--border-unread-divider: ${ramp.steps[7]};`, `--text-dock-count: ${unreadBadges};`);
 		extraRules.push(`html:root[data-color-mode="${mode}"] [data-tile-unread-dot],\nhtml:root[data-color-mode="${mode}"] [data-channel-needs-you] {\n  --affordance-accent-prominent: ${unreadBadges};\n  --surface-corner-count: ${unreadBadges};\n  --text-corner-count: ${ink};\n}`);
+	}
+	if (palette.conversation) {
+		const effectiveAccentHex = palette.accent ?? hostAccentHex ?? stock.defaultAccent;
+		const convLadder = generateConversationLadder(palette.conversation, mode, effectiveAccentHex);
+		const convLinkSurfaces = [
+			convLadder.surfacePanel,
+			convLadder.surfaceMessage,
+			convLadder.surfaceComposer,
+			convLadder.affordanceSubtleHover
+		];
+		const convLink = links ? links : deriveReadableLinkColor(effectiveAccentHex, convLinkSurfaces, 4.55);
+		const convUnreadDivider = unreadBadges ? deriveReadableLinkColor(unreadBadges, [convLadder.surfacePanel, convLadder.surfaceMessage], 4.55) : deriveReadableLinkColor(effectiveAccentHex, [convLadder.surfacePanel, convLadder.surfaceMessage], 4.55);
+		const convBorderUnread = mixHex(convUnreadDivider, convLadder.surfacePanel, .22);
+		const convVars = [
+			`--surface-panel: ${convLadder.surfacePanel};`,
+			`--bg-panel: ${convLadder.surfacePanel};`,
+			`--surface-base: ${convLadder.surfacePanel};`,
+			`--surface-composer: ${convLadder.surfaceComposer};`,
+			`--surface-popover: ${convLadder.surfacePopover};`,
+			`--bg-float: ${convLadder.surfacePopover};`,
+			`--surface-inset: ${convLadder.surfaceInset};`,
+			`--surface-inset-subtle: ${convLadder.surfaceInsetSubtle};`,
+			`--surface-preview-paper: ${convLadder.surfacePanel};`,
+			`--surface-sheet-card: ${convLadder.surfaceSheetCard};`,
+			`--surface-message: ${convLadder.surfaceMessage};`,
+			`--surface-message-hover: ${convLadder.surfaceMessageHover};`,
+			`--surface-message-raised: ${convLadder.surfaceMessageRaised};`,
+			`--surface-message-raised-hover: ${convLadder.surfaceMessageRaisedHover};`,
+			`--surface-message-highlight: ${convLadder.surfaceMessageHighlight};`,
+			`--surface-search-match: ${convLadder.surfaceSearchMatch};`,
+			`--surface-find-match: ${convLadder.surfaceFindMatch};`,
+			`--surface-find-match-active: ${convLadder.surfaceFindMatchActive};`,
+			`--surface-text-selection: ${convLadder.surfaceTextSelection};`,
+			`--surface-inverse: ${convLadder.textStandard};`,
+			`--affordance-prominent: ${convLadder.textStandard};`,
+			`--border-standard: ${convLadder.borderStandard};`,
+			`--border-primary: ${convLadder.borderStandard};`,
+			`--border-message-thread: ${convLadder.borderMessageThread};`,
+			`--border-prominent: ${convLadder.borderProminent};`,
+			`--border-focus: ${convLadder.borderFocus};`,
+			`--border-unread-divider: ${convBorderUnread};`,
+			`--affordance-subtle: ${convLadder.affordanceSubtle};`,
+			`--affordance-subtle-hover: ${convLadder.affordanceSubtleHover};`,
+			`--affordance-subtle-pressed: ${convLadder.affordanceSubtlePressed};`,
+			`--affordance-row-hover: ${convLadder.affordanceSubtle};`,
+			`--affordance-panel-hover: ${convLadder.affordanceSubtle};`,
+			`--affordance-floating-hover: ${convLadder.affordanceSubtleHover};`,
+			`--affordance-popover-selected: ${convLadder.affordanceSelected};`,
+			`--affordance-selected: ${convLadder.affordanceSelected};`,
+			`--affordance-reaction: ${convLadder.affordanceReaction};`,
+			`--affordance-agent-preview: ${convLadder.affordanceReaction};`,
+			`--affordance-reaction-self-own: ${convLadder.surfaceMessage};`,
+			`--affordance-mention: ${convLadder.affordanceMention};`,
+			`--affordance-mention-hover: ${convLadder.affordanceMentionHover};`,
+			`--affordance-message-highlight: ${convLadder.affordanceMessageHighlight};`,
+			`--affordance-chrome: ${convLadder.affordanceChrome};`,
+			`--affordance-chrome-hover: ${convLadder.affordanceChromeHover};`,
+			`--affordance-floating-control: ${convLadder.affordanceFloatingControl};`,
+			`--affordance-floating-control-hover: ${convLadder.affordanceFloatingControlHover};`,
+			`--affordance-floating-control-pressed: ${convLadder.affordanceFloatingControlPressed};`,
+			`--text-standard: ${convLadder.textStandard};`,
+			`--text-primary: ${convLadder.textStandard};`,
+			`--text-accent: ${convLadder.textStandard};`,
+			`--text-subtle: ${convLadder.textSubtle};`,
+			`--text-secondary: ${convLadder.textSubtle};`,
+			`--text-metadata: ${convLadder.textMetadata};`,
+			`--text-tertiary: ${convLadder.textMetadata};`,
+			`--text-quiet-control: ${convLadder.textQuietControl};`,
+			`--text-unavailable: ${convLadder.textUnavailable};`,
+			`--text-disabled: ${convLadder.textDisabled};`,
+			`--text-danger: ${convLadder.textDanger};`,
+			`--text-call-leave: ${convLadder.textCallLeave};`,
+			`--text-warning: ${convLadder.textWarning};`,
+			`--text-success: ${convLadder.textSuccess};`,
+			`--text-search-match: ${convLadder.textSearchMatch};`,
+			`--text-on-find-match: ${convLadder.textOnFindMatch};`,
+			`--text-on-selection: ${convLadder.textOnSelection};`,
+			`--text-categorical-purple: ${convLadder.textCategoricalPurple};`,
+			`--text-categorical-blue: ${convLadder.textCategoricalBlue};`,
+			`--text-categorical-green: ${convLadder.textCategoricalGreen};`,
+			`--text-categorical-amber: ${convLadder.textCategoricalAmber};`,
+			`--text-mention: ${convLadder.textStandard};`,
+			`--text-reaction-self-own: ${convLadder.textStandard};`,
+			`--text-control-selected: ${convLadder.textStandard};`,
+			`--text-chrome-subtle: ${convLadder.textSubtle};`,
+			`--text-inverse: ${convLadder.textInverse};`,
+			`--text-on-prominent: ${convLadder.textInverse};`,
+			`--text-link: ${convLink};`,
+			`--text-message-link: ${convLink};`,
+			`--accent-link: ${convLink};`,
+			`--accent-link-hover: ${convLadder.affordanceSubtleHover};`,
+			`--affordance-link-hover: ${convLadder.affordanceSubtleHover};`,
+			`--text-unread-divider: ${convUnreadDivider};`,
+			`--icon-subtle: ${convLadder.textSubtle};`,
+			`--scrollbar-thumb: ${convLadder.scrollbarThumb};`,
+			`--scrollbar-thumb-quiet: ${convLadder.scrollbarThumbQuiet};`,
+			`color: ${convLadder.textStandard};`
+		];
+		extraRules.push(`${conversationSurfaceSelectors(mode)} {\n  ${convVars.join("\n  ")}\n}`, `${conversationBackdropSelectors(mode)} {\n  background-color: ${convLadder.surfacePanel};\n}`, `${conversationComposerSelectors(mode)} {\n  --affordance-subtle: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControl : convLadder.affordanceSubtle};\n  --affordance-subtle-hover: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControlHover : convLadder.affordanceSubtleHover};\n  --affordance-subtle-pressed: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControlPressed : convLadder.affordanceSubtlePressed};\n}`);
+		if (!palette.accent && !ownMessages) extraRules.push(`${conversationSurfaceSelectors(mode, "touch")} {\n  --text-metadata-own: var(--accent-11);\n  --icon-subtle-own: var(--accent-11);\n  --text-mention-own: var(--accent-12);\n  --text-message-link-own: var(--accent-12);\n  --affordance-mention-own: var(--accent-overlay);\n  --affordance-mention-own-hover: var(--accent-overlay-hover);\n  --affordance-reaction-own: var(--accent-overlay);\n  --surface-text-selection-own: var(--accent-12);\n  --text-on-selection-own: var(--accent-4);\n}`);
 	}
 	const parts = [];
 	if (vars.length > 0) parts.push(`${modeSelectors(mode)} {\n  ${vars.join("\n  ")}\n}`);

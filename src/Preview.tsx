@@ -87,8 +87,8 @@ export function createPreview(React: BuzzReact) {
           <div
             className="bcc-preview-chat"
             style={{
-              backgroundColor: resolved.surfacePanel,
-              border: `1px solid ${resolved.borderStandard}`,
+              backgroundColor: resolved.conversationSurface,
+              border: `1px solid ${resolved.conversationBorder}`,
             }}
             aria-hidden="true"
           >
@@ -96,14 +96,14 @@ export function createPreview(React: BuzzReact) {
               <div
                 className="bcc-preview-bubble bcc-preview-bubble-received"
                 style={{
-                  backgroundColor: resolved.surfaceMessage,
-                  color: resolved.textStandard,
+                  backgroundColor: resolved.conversationMessage,
+                  color: resolved.conversationText,
                 }}
               >
                 <span>Photos are in </span>
                 <span
                   style={{
-                    color: resolved.linkColor,
+                    color: resolved.conversationLinkColor,
                     textDecoration: "underline",
                     textUnderlineOffset: "2px",
                   }}
@@ -141,8 +141,8 @@ export function createPreview(React: BuzzReact) {
               <div
                 className="bcc-preview-bubble bcc-preview-bubble-received"
                 style={{
-                  backgroundColor: resolved.surfaceMessage,
-                  color: resolved.textStandard,
+                  backgroundColor: resolved.conversationMessage,
+                  color: resolved.conversationText,
                 }}
               >
                 <span>See you at 2</span>
@@ -152,11 +152,11 @@ export function createPreview(React: BuzzReact) {
             <div
               className="bcc-preview-composer"
               style={{
-                backgroundColor: resolved.surfaceComposer,
-                border: `1px solid ${resolved.borderStandard}`,
+                backgroundColor: resolved.conversationComposer,
+                border: `1px solid ${resolved.conversationBorder}`,
               }}
             >
-              <span style={{ color: resolved.textSubtle }}>Message</span>
+              <span style={{ color: resolved.conversationTextSubtle }}>Message</span>
               <span
                 className="bcc-preview-send"
                 style={{

@@ -6,6 +6,7 @@ import {
   deriveReadableLinkColor,
   generateAccentRamp,
   generateBackgroundLadder,
+  generateConversationLadder,
   mixHex,
   normalizeHexOrNull,
   parseHex,
@@ -19,6 +20,7 @@ const MAX_RECENT = 6;
 
 export interface ModePalette {
   background: string | null;
+  conversation: string | null;
   accent: string | null;
   highlights: Record<HighlightKey, string | null>;
 }
@@ -43,6 +45,7 @@ export function createEmptyHighlights(): Record<HighlightKey, string | null> {
 export function createDefaultModePalette(): ModePalette {
   return {
     background: null,
+    conversation: null,
     accent: null,
     highlights: createEmptyHighlights(),
   };
@@ -58,7 +61,13 @@ export function createDefaultConfig(): CustomColorsConfig {
 }
 
 export function isModeCustomized(palette: ModePalette): boolean {
-  if (palette.background !== null || palette.accent !== null) return true;
+  if (
+    palette.background !== null ||
+    palette.conversation !== null ||
+    palette.accent !== null
+  ) {
+    return true;
+  }
   return HIGHLIGHT_KEYS.some((key) => palette.highlights[key] !== null);
 }
 
@@ -78,6 +87,7 @@ function sanitizeModePalette(raw: unknown): ModePalette {
   const result = createDefaultModePalette();
   if (!isPlainObject(raw)) return result;
   result.background = normalizeHexOrNull(raw.background);
+  result.conversation = normalizeHexOrNull(raw.conversation);
   result.accent = normalizeHexOrNull(raw.accent);
   if (isPlainObject(raw.highlights)) {
     for (const key of HIGHLIGHT_KEYS) {
@@ -117,6 +127,7 @@ export function serializeColorsForCopy(config: CustomColorsConfig): string {
   const packMode = (palette: ModePalette) => {
     const out: Record<string, unknown> = {};
     if (palette.background) out.bg = palette.background;
+    if (palette.conversation) out.conversation = palette.conversation;
     if (palette.accent) out.accent = palette.accent;
     const hl: Record<string, string> = {};
     for (const key of HIGHLIGHT_KEYS) {
@@ -138,7 +149,15 @@ export type ParseCopiedColorsResult =
   | { ok: false; error: string };
 
 const ALLOWED_TOP_KEYS = new Set(["buzzColors", "light", "dark"]);
-const ALLOWED_MODE_KEYS = new Set(["bg", "background", "accent", "highlights"]);
+const ALLOWED_MODE_KEYS = new Set([
+  "bg",
+  "background",
+  "conversation",
+  "threadBg",
+  "threadBackground",
+  "accent",
+  "highlights",
+]);
 const ALLOWED_HIGHLIGHT_KEYS = new Set<string>(HIGHLIGHT_KEYS);
 
 function parseModeStrict(
@@ -167,6 +186,25 @@ function parseModeStrict(
       return { ok: false, error: `Invalid ${modeName} background color "${bgRaw}".` };
     }
     palette.background = parsed.hex;
+  }
+  const convRaw =
+    raw.conversation !== undefined
+      ? raw.conversation
+      : raw.threadBg !== undefined
+        ? raw.threadBg
+        : raw.threadBackground;
+  if (convRaw !== undefined && convRaw !== null) {
+    if (typeof convRaw !== "string") {
+      return { ok: false, error: `Invalid ${modeName} conversation color.` };
+    }
+    const parsed = parseHex(convRaw);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: `Invalid ${modeName} conversation color "${convRaw}".`,
+      };
+    }
+    palette.conversation = parsed.hex;
   }
   if (raw.accent !== undefined && raw.accent !== null) {
     if (typeof raw.accent !== "string") {
@@ -234,6 +272,7 @@ export function parseCopiedColors(
   let recent = [...existingRecent];
   for (const palette of [light.palette, dark.palette]) {
     if (palette.background) recent = addRecentColor(recent, palette.background);
+    if (palette.conversation) recent = addRecentColor(recent, palette.conversation);
     if (palette.accent) recent = addRecentColor(recent, palette.accent);
     for (const key of HIGHLIGHT_KEYS) {
       const val = palette.highlights[key];
@@ -278,6 +317,14 @@ export interface ResolvedModePreview {
   borderStandard: string;
   textStandard: string;
   textSubtle: string;
+  hasCustomConversation: boolean;
+  conversationSurface: string;
+  conversationComposer: string;
+  conversationMessage: string;
+  conversationBorder: string;
+  conversationText: string;
+  conversationTextSubtle: string;
+  conversationLinkColor: string;
   accentHex: string;
   selectedRowFill: string;
   selectedRowText: string;
@@ -300,17 +347,27 @@ export function getHighlightCheckSurfaces(
   key: HighlightKey,
   resolved: Pick<
     ResolvedModePreview,
-    "bgApp" | "surfacePanel" | "surfaceComposer" | "surfaceMessage"
+    | "bgApp"
+    | "surfacePanel"
+    | "surfaceComposer"
+    | "surfaceMessage"
+    | "hasCustomConversation"
+    | "conversationSurface"
+    | "conversationComposer"
+    | "conversationMessage"
   >,
 ): readonly string[] {
   if (key === "links") {
+    if (resolved.hasCustomConversation) {
+      return [resolved.conversationSurface, resolved.conversationMessage];
+    }
     return [resolved.surfacePanel, resolved.surfaceMessage, resolved.bgApp];
   }
   if (key === "ownMessages") {
-    return [resolved.surfacePanel];
+    return [resolved.conversationSurface];
   }
   if (key === "sendButton") {
-    return [resolved.surfaceComposer];
+    return [resolved.conversationComposer];
   }
   // selectedRow and unreadBadges sit on the app/sidebar background.
   return [resolved.bgApp];
@@ -323,10 +380,18 @@ export function getHighlightCheckSurfaces(
 export function getAccentCheckSurfaces(
   resolved: Pick<
     ResolvedModePreview,
-    "bgApp" | "surfacePanel" | "surfaceComposer"
+    "bgApp" | "conversationSurface" | "conversationComposer"
   >,
 ): readonly string[] {
-  return [resolved.bgApp, resolved.surfacePanel, resolved.surfaceComposer];
+  const out: string[] = [];
+  for (const s of [
+    resolved.bgApp,
+    resolved.conversationSurface,
+    resolved.conversationComposer,
+  ]) {
+    if (!out.includes(s)) out.push(s);
+  }
+  return out;
 }
 
 /**
@@ -354,6 +419,24 @@ export function resolveModePreview(
   const accentHex = palette.accent ?? hostAccentHex ?? stock.defaultAccent;
   const accentRamp = generateAccentRamp(accentHex, mode, surfacePanel);
 
+  const hasCustomConversation = palette.conversation !== null;
+  const convLadder = palette.conversation
+    ? generateConversationLadder(palette.conversation, mode, accentHex)
+    : null;
+
+  const conversationSurface = convLadder ? convLadder.surfacePanel : surfacePanel;
+  const conversationComposer = convLadder
+    ? convLadder.surfaceComposer
+    : surfaceComposer;
+  const conversationMessage = convLadder
+    ? convLadder.surfaceMessage
+    : surfaceMessage;
+  const conversationBorder = convLadder
+    ? convLadder.borderStandard
+    : borderStandard;
+  const conversationText = convLadder ? convLadder.textStandard : textStandard;
+  const conversationTextSubtle = convLadder ? convLadder.textSubtle : textSubtle;
+
   const selectedRowFill = palette.highlights.selectedRow ?? accentHex;
   const selectedRowText = bestInk(selectedRowFill);
 
@@ -373,6 +456,21 @@ export function resolveModePreview(
         4.55,
       );
 
+  const conversationLinkColor = palette.highlights.links
+    ? palette.highlights.links
+    : convLadder
+      ? deriveReadableLinkColor(
+          accentRamp.steps[8],
+          [
+            convLadder.surfacePanel,
+            convLadder.surfaceMessage,
+            convLadder.surfaceComposer,
+            convLadder.affordanceSubtleHover,
+          ],
+          4.55,
+        )
+      : linkColor;
+
   const unreadBadgeFill = palette.highlights.unreadBadges ?? accentHex;
   const unreadBadgeText = bestInk(unreadBadgeFill);
 
@@ -381,12 +479,16 @@ export function resolveModePreview(
     surfacePanel,
     surfaceComposer,
     surfaceMessage,
+    hasCustomConversation,
+    conversationSurface,
+    conversationComposer,
+    conversationMessage,
   };
   const effectiveByKey: Record<HighlightKey, string> = {
     selectedRow: selectedRowFill,
     ownMessages: ownMessageFill,
     sendButton: sendButtonFill,
-    links: linkColor,
+    links: conversationLinkColor,
     unreadBadges: unreadBadgeFill,
   };
 
@@ -463,6 +565,14 @@ export function resolveModePreview(
     borderStandard,
     textStandard,
     textSubtle,
+    hasCustomConversation,
+    conversationSurface,
+    conversationComposer,
+    conversationMessage,
+    conversationBorder,
+    conversationText,
+    conversationTextSubtle,
+    conversationLinkColor,
     accentHex,
     selectedRowFill,
     selectedRowText,
@@ -489,6 +599,7 @@ export interface CustomColorsStore {
   subscribe(listener: () => void): () => void;
   subscribeReset(listener: (previous: CustomColorsConfig) => void): () => void;
   setBackground(mode: ColorMode, hex: string | null, recordRecent?: boolean): void;
+  setConversation(mode: ColorMode, hex: string | null, recordRecent?: boolean): void;
   setAccent(mode: ColorMode, hex: string | null, recordRecent?: boolean): void;
   setHighlight(
     mode: ColorMode,
@@ -568,6 +679,14 @@ export function createCustomColorsStore(storage?: StorageLike | null): CustomCol
       updateMode(
         mode,
         (p) => ({ ...p, background: norm }),
+        record && norm ? norm : null,
+      );
+    },
+    setConversation: (mode, hex, record = false) => {
+      const norm = hex ? normalizeHexOrNull(hex) : null;
+      updateMode(
+        mode,
+        (p) => ({ ...p, conversation: norm }),
         record && norm ? norm : null,
       );
     },

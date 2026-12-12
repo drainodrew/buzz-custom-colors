@@ -2,10 +2,12 @@
 
 import {
   bestInk,
+  contrastRatio,
   deriveReadableInk,
   deriveReadableLinkColor,
   generateAccentRamp,
   generateBackgroundLadder,
+  generateConversationLadder,
   mixHex,
   type ColorMode,
 } from "./color.ts";
@@ -30,6 +32,44 @@ function levelSelectors(mode: ColorMode, level: "touch" | "high"): string {
   return [
     `html:root[data-color-mode="${mode}"][data-color-level="${level}"]`,
     `html:root[data-color-mode="${mode}"][data-color-level="${level}"][data-accent]`,
+  ].join(",\n");
+}
+
+function conversationSurfaceSelectors(
+  mode: ColorMode,
+  level?: "touch" | "high",
+): string {
+  const prefix = level
+    ? `html:root[data-color-mode="${mode}"][data-color-level="${level}"]`
+    : `html:root[data-color-mode="${mode}"]`;
+  return [
+    `${prefix} div:has(> [data-channel-history])`,
+    `${prefix} [data-reading-surface][aria-label="Thread"]`,
+    `${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller])`,
+    `${prefix} [data-channel-timeline]`,
+    `${prefix} [data-thread-history-frame]`,
+    `${prefix} [data-message-scroller]`,
+  ].join(",\n");
+}
+
+function conversationBackdropSelectors(mode: ColorMode): string {
+  const prefix = `html:root[data-color-mode="${mode}"]`;
+  return [
+    `${prefix} div:has(> [data-channel-history])`,
+    `${prefix} [data-reading-surface][aria-label="Thread"]`,
+    `${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller])`,
+    `${prefix} [data-channel-timeline]:not([data-channel-history] *, [data-reading-surface] *)`,
+    `${prefix} [data-thread-history-frame]:not([data-channel-history] *, [data-reading-surface] *)`,
+    `${prefix} [data-message-scroller]:not([data-channel-history] *, [data-reading-surface] *)`,
+  ].join(",\n");
+}
+
+function conversationComposerSelectors(mode: ColorMode): string {
+  const prefix = `html:root[data-color-mode="${mode}"]`;
+  return [
+    `${prefix} div:has(> [data-channel-history]) [data-composer-surface]`,
+    `${prefix} [data-reading-surface][aria-label="Thread"] [data-composer-surface]`,
+    `${prefix} [data-reading-surface]:has([data-thread-history-frame], [data-message-scroller]) [data-composer-surface]`,
   ].join(",\n");
 }
 
@@ -321,10 +361,15 @@ function buildModeCss(
   if (links) {
     const ramp = generateAccentRamp(links, mode, refPanel);
     const ink = bestInk(links);
+    const rootLink =
+      palette.conversation &&
+      (contrastRatio(links, refBgApp) < 4.5 || contrastRatio(links, refPanel) < 4.5)
+        ? deriveReadableLinkColor(links, [refBgApp, refPanel], 4.55)
+        : links;
     vars.push(
-      `--text-message-link: ${links};`,
-      `--text-link: ${links};`,
-      `--accent-link: ${links};`,
+      `--text-message-link: ${rootLink};`,
+      `--text-link: ${rootLink};`,
+      `--accent-link: ${rootLink};`,
       `--accent-link-hover: ${ramp.linkHover};`,
       `--affordance-link-hover: ${ramp.linkHover};`,
       `--affordance-mention-self: ${links};`,
@@ -351,6 +396,157 @@ function buildModeCss(
         `  --text-corner-count: ${ink};\n` +
         `}`,
     );
+  }
+
+  // 4. Independent Conversation / Thread background (scoped to message & replies containers only)
+  if (palette.conversation) {
+    const effectiveAccentHex =
+      palette.accent ?? hostAccentHex ?? stock.defaultAccent;
+    const convLadder = generateConversationLadder(
+      palette.conversation,
+      mode,
+      effectiveAccentHex,
+    );
+    const convLinkSurfaces = [
+      convLadder.surfacePanel,
+      convLadder.surfaceMessage,
+      convLadder.surfaceComposer,
+      convLadder.affordanceSubtleHover,
+    ];
+    const convLink = links
+      ? links
+      : deriveReadableLinkColor(effectiveAccentHex, convLinkSurfaces, 4.55);
+    const convUnreadDivider = unreadBadges
+      ? deriveReadableLinkColor(
+          unreadBadges,
+          [convLadder.surfacePanel, convLadder.surfaceMessage],
+          4.55,
+        )
+      : deriveReadableLinkColor(
+          effectiveAccentHex,
+          [convLadder.surfacePanel, convLadder.surfaceMessage],
+          4.55,
+        );
+    const convBorderUnread = mixHex(
+      convUnreadDivider,
+      convLadder.surfacePanel,
+      0.22,
+    );
+
+    const convVars = [
+      `--surface-panel: ${convLadder.surfacePanel};`,
+      `--bg-panel: ${convLadder.surfacePanel};`,
+      `--surface-base: ${convLadder.surfacePanel};`,
+      `--surface-composer: ${convLadder.surfaceComposer};`,
+      `--surface-popover: ${convLadder.surfacePopover};`,
+      `--bg-float: ${convLadder.surfacePopover};`,
+      `--surface-inset: ${convLadder.surfaceInset};`,
+      `--surface-inset-subtle: ${convLadder.surfaceInsetSubtle};`,
+      `--surface-preview-paper: ${convLadder.surfacePanel};`,
+      `--surface-sheet-card: ${convLadder.surfaceSheetCard};`,
+      `--surface-message: ${convLadder.surfaceMessage};`,
+      `--surface-message-hover: ${convLadder.surfaceMessageHover};`,
+      `--surface-message-raised: ${convLadder.surfaceMessageRaised};`,
+      `--surface-message-raised-hover: ${convLadder.surfaceMessageRaisedHover};`,
+      `--surface-message-highlight: ${convLadder.surfaceMessageHighlight};`,
+      `--surface-search-match: ${convLadder.surfaceSearchMatch};`,
+      `--surface-find-match: ${convLadder.surfaceFindMatch};`,
+      `--surface-find-match-active: ${convLadder.surfaceFindMatchActive};`,
+      `--surface-text-selection: ${convLadder.surfaceTextSelection};`,
+      `--surface-inverse: ${convLadder.textStandard};`,
+      `--affordance-prominent: ${convLadder.textStandard};`,
+      `--border-standard: ${convLadder.borderStandard};`,
+      `--border-primary: ${convLadder.borderStandard};`,
+      `--border-message-thread: ${convLadder.borderMessageThread};`,
+      `--border-prominent: ${convLadder.borderProminent};`,
+      `--border-focus: ${convLadder.borderFocus};`,
+      `--border-unread-divider: ${convBorderUnread};`,
+      `--affordance-subtle: ${convLadder.affordanceSubtle};`,
+      `--affordance-subtle-hover: ${convLadder.affordanceSubtleHover};`,
+      `--affordance-subtle-pressed: ${convLadder.affordanceSubtlePressed};`,
+      `--affordance-row-hover: ${convLadder.affordanceSubtle};`,
+      `--affordance-panel-hover: ${convLadder.affordanceSubtle};`,
+      `--affordance-floating-hover: ${convLadder.affordanceSubtleHover};`,
+      `--affordance-popover-selected: ${convLadder.affordanceSelected};`,
+      `--affordance-selected: ${convLadder.affordanceSelected};`,
+      `--affordance-reaction: ${convLadder.affordanceReaction};`,
+      `--affordance-agent-preview: ${convLadder.affordanceReaction};`,
+      `--affordance-reaction-self-own: ${convLadder.surfaceMessage};`,
+      `--affordance-mention: ${convLadder.affordanceMention};`,
+      `--affordance-mention-hover: ${convLadder.affordanceMentionHover};`,
+      `--affordance-message-highlight: ${convLadder.affordanceMessageHighlight};`,
+      `--affordance-chrome: ${convLadder.affordanceChrome};`,
+      `--affordance-chrome-hover: ${convLadder.affordanceChromeHover};`,
+      `--affordance-floating-control: ${convLadder.affordanceFloatingControl};`,
+      `--affordance-floating-control-hover: ${convLadder.affordanceFloatingControlHover};`,
+      `--affordance-floating-control-pressed: ${convLadder.affordanceFloatingControlPressed};`,
+      `--text-standard: ${convLadder.textStandard};`,
+      `--text-primary: ${convLadder.textStandard};`,
+      `--text-accent: ${convLadder.textStandard};`,
+      `--text-subtle: ${convLadder.textSubtle};`,
+      `--text-secondary: ${convLadder.textSubtle};`,
+      `--text-metadata: ${convLadder.textMetadata};`,
+      `--text-tertiary: ${convLadder.textMetadata};`,
+      `--text-quiet-control: ${convLadder.textQuietControl};`,
+      `--text-unavailable: ${convLadder.textUnavailable};`,
+      `--text-disabled: ${convLadder.textDisabled};`,
+      `--text-danger: ${convLadder.textDanger};`,
+      `--text-call-leave: ${convLadder.textCallLeave};`,
+      `--text-warning: ${convLadder.textWarning};`,
+      `--text-success: ${convLadder.textSuccess};`,
+      `--text-search-match: ${convLadder.textSearchMatch};`,
+      `--text-on-find-match: ${convLadder.textOnFindMatch};`,
+      `--text-on-selection: ${convLadder.textOnSelection};`,
+      `--text-categorical-purple: ${convLadder.textCategoricalPurple};`,
+      `--text-categorical-blue: ${convLadder.textCategoricalBlue};`,
+      `--text-categorical-green: ${convLadder.textCategoricalGreen};`,
+      `--text-categorical-amber: ${convLadder.textCategoricalAmber};`,
+      `--text-mention: ${convLadder.textStandard};`,
+      `--text-reaction-self-own: ${convLadder.textStandard};`,
+      `--text-control-selected: ${convLadder.textStandard};`,
+      `--text-chrome-subtle: ${convLadder.textSubtle};`,
+      `--text-inverse: ${convLadder.textInverse};`,
+      `--text-on-prominent: ${convLadder.textInverse};`,
+      `--text-link: ${convLink};`,
+      `--text-message-link: ${convLink};`,
+      `--accent-link: ${convLink};`,
+      `--accent-link-hover: ${convLadder.affordanceSubtleHover};`,
+      `--affordance-link-hover: ${convLadder.affordanceSubtleHover};`,
+      `--text-unread-divider: ${convUnreadDivider};`,
+      `--icon-subtle: ${convLadder.textSubtle};`,
+      `--scrollbar-thumb: ${convLadder.scrollbarThumb};`,
+      `--scrollbar-thumb-quiet: ${convLadder.scrollbarThumbQuiet};`,
+      `color: ${convLadder.textStandard};`,
+    ];
+
+    extraRules.push(
+      `${conversationSurfaceSelectors(mode)} {\n  ${convVars.join("\n  ")}\n}`,
+      `${conversationBackdropSelectors(mode)} {\n  background-color: ${convLadder.surfacePanel};\n}`,
+      `${conversationComposerSelectors(mode)} {\n` +
+        `  --affordance-subtle: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControl : convLadder.affordanceSubtle};\n` +
+        `  --affordance-subtle-hover: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControlHover : convLadder.affordanceSubtleHover};\n` +
+        `  --affordance-subtle-pressed: ${convLadder.isDarkSurface ? convLadder.affordanceFloatingControlPressed : convLadder.affordanceSubtlePressed};\n` +
+        `}`,
+    );
+
+    // When neither Accent nor Your messages is customized, keep stock "touch" (Chillin')
+    // own-bubble text/links/metadata paired with Buzz's accent ramp instead of inheriting
+    // opposite-polarity conversation text tokens.
+    if (!palette.accent && !ownMessages) {
+      extraRules.push(
+        `${conversationSurfaceSelectors(mode, "touch")} {\n` +
+          `  --text-metadata-own: var(--accent-11);\n` +
+          `  --icon-subtle-own: var(--accent-11);\n` +
+          `  --text-mention-own: var(--accent-12);\n` +
+          `  --text-message-link-own: var(--accent-12);\n` +
+          `  --affordance-mention-own: var(--accent-overlay);\n` +
+          `  --affordance-mention-own-hover: var(--accent-overlay-hover);\n` +
+          `  --affordance-reaction-own: var(--accent-overlay);\n` +
+          `  --surface-text-selection-own: var(--accent-12);\n` +
+          `  --text-on-selection-own: var(--accent-4);\n` +
+          `}`,
+      );
+    }
   }
 
   const parts: string[] = [];

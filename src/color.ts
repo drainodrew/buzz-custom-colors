@@ -445,7 +445,51 @@ export function suggestClearerShadeMulti(
   if (first) return first;
   const second = searchDirection(!preferLighter);
   if (second) return second;
-  return deriveReadableColoredInk(highlightHex, list, primaryInk, targetRatio);
+
+  // When surfaces span opposite polarities (e.g., light sidebar + dark conversation),
+  // passing colors form a mid-tone interval rather than a monotonic ray.
+  const scanGrid = (chroma: number): string | null => {
+    let bestHex: string | null = null;
+    let bestDist = Infinity;
+    for (let i = 1; i < 96; i++) {
+      const l = i / 96;
+      const cand = oklchToHex({ l, c: chroma, h: base.h });
+      if (allPass(cand)) {
+        const dist = Math.abs(l - base.l);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestHex = cand;
+        }
+      }
+    }
+    return bestHex;
+  };
+
+  for (const chroma of [base.c, Math.min(base.c, 0.14), 0]) {
+    const found = scanGrid(chroma);
+    if (found) return found;
+  }
+
+  // Fallback: maximize the worst-case contrast across all surfaces.
+  let fallbackHex: string = deriveReadableColoredInk(
+    highlightHex,
+    list,
+    primaryInk,
+    targetRatio,
+  );
+  let bestMinRatio = Math.min(...list.map((s) => contrastRatio(fallbackHex, s)));
+  for (let i = 1; i < 96; i++) {
+    const l = i / 96;
+    for (const chroma of [base.c, 0]) {
+      const cand = oklchToHex({ l, c: chroma, h: base.h });
+      const minR = Math.min(...list.map((s) => contrastRatio(cand, s)));
+      if (minR > bestMinRatio) {
+        bestMinRatio = minR;
+        fallbackHex = cand;
+      }
+    }
+  }
+  return fallbackHex;
 }
 
 /**
@@ -849,5 +893,499 @@ export function generateBackgroundLadder(
     textInverse,
     textureDotsColor,
     primaryInk,
+  };
+}
+
+export interface ConversationLadder {
+  surfacePanel: string;
+  surfaceComposer: string;
+  surfacePopover: string;
+  surfaceInset: string;
+  surfaceInsetSubtle: string;
+  surfaceSheetCard: string;
+  surfaceMessage: string;
+  surfaceMessageHover: string;
+  surfaceMessageRaised: string;
+  surfaceMessageRaisedHover: string;
+  surfaceMessageHighlight: string;
+  surfaceSearchMatch: string;
+  surfaceFindMatch: string;
+  surfaceFindMatchActive: string;
+  surfaceTextSelection: string;
+  textOnSelection: string;
+  textOnFindMatch: string;
+  borderStandard: string;
+  borderMessageThread: string;
+  borderProminent: string;
+  borderFocus: string;
+  affordanceSubtle: string;
+  affordanceSubtleHover: string;
+  affordanceSubtlePressed: string;
+  affordanceSelected: string;
+  affordanceReaction: string;
+  affordanceMention: string;
+  affordanceMentionHover: string;
+  affordanceMessageHighlight: string;
+  affordanceChrome: string;
+  affordanceChromeHover: string;
+  affordanceFloatingControl: string;
+  affordanceFloatingControlHover: string;
+  affordanceFloatingControlPressed: string;
+  textStandard: string;
+  textSubtle: string;
+  textMetadata: string;
+  textQuietControl: string;
+  textUnavailable: string;
+  textDisabled: string;
+  textDanger: string;
+  textCallLeave: string;
+  textWarning: string;
+  textSuccess: string;
+  textSearchMatch: string;
+  textCategoricalPurple: string;
+  textCategoricalBlue: string;
+  textCategoricalGreen: string;
+  textCategoricalAmber: string;
+  textInverse: string;
+  scrollbarThumb: string;
+  scrollbarThumbQuiet: string;
+  primaryInk: "#000000" | "#FFFFFF";
+  isDarkSurface: boolean;
+}
+
+function hueDistance(a: number, b: number): number {
+  const diff = Math.abs((((a - b) % 360) + 360) % 360);
+  return Math.min(diff, 360 - diff);
+}
+
+/**
+ * Generates an independent surface, bubble, highlight, and readable text ladder
+ * rooted directly at the user's chosen conversation background hex.
+ *
+ * Guarantees:
+ * - Incoming bubbles stand off surfacePanel by stock Buzz's OKLCH step (~-0.040 light / +0.063 dark),
+ *   flipping direction only near mid-tone contrast boundaries so the bubble never collapses into the backdrop.
+ * - Every text token (body, subtle, metadata, dividers, system lines, reactions, code, quotes, search)
+ *   measures >= 4.5:1 against every conversation surface in both regular and Compact modes.
+ * - Hover, text selection, search/find matches, and jump-to-message highlights stay visibly distinct.
+ */
+export function generateConversationLadder(
+  convHex: string,
+  _mode: ColorMode,
+  accentHex?: string,
+): ConversationLadder {
+  const surfacePanel = convHex.toUpperCase();
+  const base = hexToOklch(surfacePanel);
+  const primaryInk = bestInk(surfacePanel);
+  const isDarkSurface = primaryInk === WHITE;
+
+  const stepAtL = (targetL: number, chromaFactor = 0.85) => {
+    const raw = oklchToHex({
+      l: clamp(targetL, 0.04, 0.995),
+      c: base.c * chromaFactor,
+      h: base.h,
+    });
+    return ensureSurfaceContrast(raw, primaryInk, 4.6);
+  };
+
+  const step = (dl: number, chromaFactor = 0.85) =>
+    stepAtL(base.l + dl, chromaFactor);
+
+  const walkDistinct = (
+    startDl: number,
+    chromaFactor: number,
+    minDeltaL: number,
+    minContrast: number,
+  ): string | null => {
+    const dir = startDl >= 0 ? 1 : -1;
+    const first = step(startDl, chromaFactor);
+    if (
+      Math.abs(hexToOklch(first).l - base.l) >= minDeltaL &&
+      contrastRatio(first, surfacePanel) >= minContrast
+    ) {
+      return first;
+    }
+    // Near pure black (L ~ 0), small OKLCH dL steps stay perceptually black;
+    // walk gently in the preferred direction until stock Buzz contrast is reached.
+    for (let mag = Math.abs(startDl) + 0.015; mag <= 0.36; mag += 0.015) {
+      const targetL = base.l + dir * mag;
+      if (targetL < 0.04 || targetL > 0.995) break;
+      const cand = stepAtL(targetL, chromaFactor);
+      if (
+        Math.abs(hexToOklch(cand).l - base.l) >= minDeltaL &&
+        contrastRatio(cand, surfacePanel) >= minContrast
+      ) {
+        return cand;
+      }
+    }
+    return null;
+  };
+
+  const stepDistinct = (
+    preferredDl: number,
+    fallbackDl: number,
+    chromaFactor = 0.78,
+    minDeltaL = 0.025,
+    minContrast = 1.07,
+  ): string => {
+    return (
+      walkDistinct(preferredDl, chromaFactor, minDeltaL, minContrast) ??
+      walkDistinct(fallbackDl, chromaFactor, minDeltaL, minContrast) ??
+      step(fallbackDl, chromaFactor)
+    );
+  };
+
+  // Match stock Buzz's panel -> incoming bubble step:
+  // Light: #FFFFFF -> #F3F3F4 (dL = -0.036, ratio ~1.11)
+  // Dark:  #1A1A1A -> #292929 (dL = +0.063, ratio ~1.20)
+  const surfaceMessage = isDarkSurface
+    ? stepDistinct(+0.063, -0.063, 0.75, 0.03, 1.12)
+    : stepDistinct(-0.040, +0.040, 0.75, 0.022, 1.08);
+  const msgL = hexToOklch(surfaceMessage).l;
+  const bubbleDir = msgL >= base.l ? 1 : -1;
+
+  const surfaceMessageHover = stepAtL(
+    msgL + bubbleDir * (isDarkSurface ? 0.032 : 0.025),
+    0.75,
+  );
+  const surfaceMessageRaised = isDarkSurface
+    ? stepAtL(msgL + bubbleDir * 0.042, 0.72)
+    : surfaceMessage;
+  const surfaceMessageRaisedHover = isDarkSurface
+    ? stepAtL(msgL + bubbleDir * 0.068, 0.72)
+    : surfaceMessageHover;
+
+  // Match stock Buzz's panel -> composer step:
+  // Light: same as panel (with crisp border); Dark: +0.038 lift.
+  const surfaceComposer = isDarkSurface
+    ? stepDistinct(+0.038, -0.038, 0.78, 0.02, 1.07)
+    : surfacePanel;
+  const surfacePopover = isDarkSurface
+    ? stepAtL(msgL + bubbleDir * 0.025, 0.78)
+    : surfacePanel;
+  const surfaceInset = step(bubbleDir * (isDarkSurface ? 0.025 : 0.024), 0.88);
+  const surfaceInsetSubtle = step(
+    bubbleDir * (isDarkSurface ? 0.038 : 0.014),
+    0.85,
+  );
+  const surfaceSheetCard = mixHex(surfaceMessage, surfacePanel, 0.5);
+
+  // Borders: date dividers, unread divider rules, blockquote bar, code frames, composer outline.
+  const borderStandard = oklchToHex({
+    l: clamp(base.l + (isDarkSurface ? 0.17 : -0.14), 0.14, 0.88),
+    c: base.c * 0.55,
+    h: base.h,
+  });
+  const borderMessageThread = oklchToHex({
+    l: clamp(base.l + (isDarkSurface ? 0.22 : -0.18), 0.18, 0.84),
+    c: base.c * 0.55,
+    h: base.h,
+  });
+  const borderProminent = oklchToHex({
+    l: clamp(base.l + (isDarkSurface ? 0.32 : -0.28), 0.24, 0.78),
+    c: base.c * 0.4,
+    h: base.h,
+  });
+
+  // Affordances: inline code/pre, compact row hover (at 50% opacity), reactions, mentions, composer tools.
+  const affordanceSubtle = stepDistinct(
+    isDarkSurface ? +0.075 : -0.044,
+    isDarkSurface ? -0.075 : +0.044,
+    0.8,
+    0.025,
+    1.08,
+  );
+  const affordanceSubtleHover = stepDistinct(
+    isDarkSurface ? +0.12 : -0.08,
+    isDarkSurface ? -0.12 : +0.08,
+    0.8,
+    0.045,
+    1.15,
+  );
+  const affordanceSubtlePressed = stepDistinct(
+    isDarkSurface ? +0.15 : -0.11,
+    isDarkSurface ? -0.15 : +0.11,
+    0.8,
+    0.055,
+    1.2,
+  );
+  const affordanceSelected = stepDistinct(
+    isDarkSurface ? +0.13 : -0.085,
+    isDarkSurface ? -0.13 : +0.085,
+    0.75,
+    0.045,
+    1.15,
+  );
+  const affordanceReaction = stepDistinct(
+    isDarkSurface ? +0.095 : -0.062,
+    isDarkSurface ? -0.095 : +0.062,
+    0.75,
+    0.032,
+    1.12,
+  );
+  const affordanceMention = stepDistinct(
+    isDarkSurface ? +0.11 : -0.072,
+    isDarkSurface ? -0.11 : +0.072,
+    0.78,
+    0.036,
+    1.13,
+  );
+  const affordanceMentionHover = stepDistinct(
+    isDarkSurface ? +0.145 : -0.102,
+    isDarkSurface ? -0.145 : +0.102,
+    0.78,
+    0.048,
+    1.18,
+  );
+  const affordanceChrome = isDarkSurface
+    ? affordanceSubtle
+    : stepDistinct(-0.055, +0.055, 0.8, 0.028, 1.09);
+  const affordanceChromeHover = affordanceSubtleHover;
+  const affordanceFloatingControl = stepDistinct(
+    isDarkSurface ? +0.155 : -0.062,
+    isDarkSurface ? -0.155 : +0.062,
+    0.72,
+    0.04,
+    1.12,
+  );
+  const affordanceFloatingControlHover = stepDistinct(
+    isDarkSurface ? +0.19 : -0.092,
+    isDarkSurface ? -0.19 : +0.092,
+    0.72,
+    0.05,
+    1.18,
+  );
+  const affordanceFloatingControlPressed = stepDistinct(
+    isDarkSurface ? +0.22 : -0.122,
+    isDarkSurface ? -0.22 : +0.122,
+    0.72,
+    0.06,
+    1.22,
+  );
+
+  // Jump-to-message wash: accent-tinted, visibly distinct from surfacePanel, >= 4.6:1 with primaryInk.
+  const accentOklch = hexToOklch(accentHex ?? "#1475E1");
+  const highlightHue = accentOklch.c >= 0.025 ? accentOklch.h : 250;
+  const candidateHighlight = ensureSurfaceContrast(
+    oklchToHex({
+      l: isDarkSurface
+        ? clamp(base.l + 0.14, 0.2, 0.42)
+        : clamp(base.l - 0.08, 0.78, 0.93),
+      c: 0.075,
+      h: highlightHue,
+    }),
+    primaryInk,
+    4.6,
+  );
+  const surfaceMessageHighlight =
+    contrastRatio(candidateHighlight, surfacePanel) >= 1.15 ||
+    (base.c < 0.03 && hexToOklch(candidateHighlight).c >= 0.05)
+      ? candidateHighlight
+      : ensureSurfaceContrast(
+          oklchToHex({
+            l: isDarkSurface
+              ? clamp(base.l - 0.14, 0.06, 0.36)
+              : clamp(base.l + 0.1, 0.82, 0.98),
+            c: 0.08,
+            h: highlightHue,
+          }),
+          primaryInk,
+          4.6,
+        );
+  const affordanceMessageHighlight = isDarkSurface
+    ? "rgb(255 255 255 / 18%)"
+    : "rgb(0 0 0 / 12%)";
+
+  // Search and Find-on-screen highlights: shift away from amber if the conversation itself is yellow/amber.
+  const isAmberConversation = base.c > 0.04 && hueDistance(base.h, 82) < 42;
+  const searchHue = isAmberConversation ? 230 : 82;
+  const candidateSearch = ensureSurfaceContrast(
+    oklchToHex({
+      l: isDarkSurface
+        ? clamp(base.l + 0.16, 0.22, 0.44)
+        : clamp(base.l - 0.07, 0.78, 0.93),
+      c: 0.11,
+      h: searchHue,
+    }),
+    primaryInk,
+    4.6,
+  );
+  const surfaceSearchMatch =
+    contrastRatio(candidateSearch, surfacePanel) >= 1.15 ||
+    hueDistance(hexToOklch(candidateSearch).h, base.h) >= 45
+      ? candidateSearch
+      : ensureSurfaceContrast(
+          oklchToHex({
+            l: isDarkSurface
+              ? clamp(base.l - 0.14, 0.06, 0.35)
+              : clamp(base.l + 0.1, 0.82, 0.97),
+            c: 0.11,
+            h: searchHue,
+          }),
+          primaryInk,
+          4.6,
+        );
+
+  const surfaceFindMatch = isAmberConversation ? "#7DD3FC" : "#FFE082";
+  const surfaceFindMatchActive = isAmberConversation ? "#38BDF8" : "#FF9E44";
+  const textOnFindMatch = BLACK; // >= 9.5:1 against both amber and sky find highlights.
+
+  // Text selection: mirrors Buzz's inverted high-contrast selection tokens.
+  const surfaceTextSelection = primaryInk;
+  const textOnSelection = primaryInk === BLACK ? WHITE : BLACK;
+
+  const allConvSurfaces = [
+    surfacePanel,
+    surfaceComposer,
+    surfacePopover,
+    surfaceInset,
+    surfaceInsetSubtle,
+    surfaceSheetCard,
+    surfaceMessage,
+    surfaceMessageHover,
+    surfaceMessageRaised,
+    affordanceSubtle,
+    affordanceSubtleHover,
+    affordanceSelected,
+    affordanceReaction,
+    affordanceMention,
+    affordanceMentionHover,
+    surfaceMessageHighlight,
+  ];
+
+  const textStandard = primaryInk;
+  const textInverse = primaryInk === BLACK ? WHITE : BLACK;
+  const textSubtle = deriveReadableInk(allConvSurfaces, primaryInk, 0.24, 4.55);
+  const textMetadata = deriveReadableInk(allConvSurfaces, primaryInk, 0.34, 4.55);
+  const textQuietControl = deriveReadableInk(
+    allConvSurfaces,
+    primaryInk,
+    0.38,
+    4.55,
+  );
+  const textUnavailable = deriveReadableInk(
+    allConvSurfaces,
+    primaryInk,
+    0.48,
+    3.05,
+  );
+  const textDisabled = textUnavailable;
+
+  const textDanger = deriveReadableColoredInk(
+    isDarkSurface ? "#FFD1D9" : "#641723",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCallLeave = deriveReadableColoredInk(
+    isDarkSurface ? "#FF9592" : "#B91C1C",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textWarning = deriveReadableColoredInk(
+    isDarkSurface ? "#FFE7B3" : "#4F3422",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textSuccess = deriveReadableColoredInk(
+    isDarkSurface ? "#B1F1CB" : "#193B2D",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textSearchMatch = deriveReadableColoredInk(
+    isDarkSurface
+      ? isAmberConversation
+        ? "#C2E6FF"
+        : "#FFE7B3"
+      : isAmberConversation
+        ? "#113264"
+        : "#4F3422",
+    [...allConvSurfaces, surfaceSearchMatch],
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalPurple = deriveReadableColoredInk(
+    isDarkSurface ? "#ECD9FA" : "#402060",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalBlue = deriveReadableColoredInk(
+    isDarkSurface ? "#C2E6FF" : "#113264",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalGreen = deriveReadableColoredInk(
+    isDarkSurface ? "#B1F1CB" : "#193B2D",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+  const textCategoricalAmber = deriveReadableColoredInk(
+    isDarkSurface ? "#FFE7B3" : "#4F3422",
+    allConvSurfaces,
+    primaryInk,
+    4.55,
+  );
+
+  return {
+    surfacePanel,
+    surfaceComposer,
+    surfacePopover,
+    surfaceInset,
+    surfaceInsetSubtle,
+    surfaceSheetCard,
+    surfaceMessage,
+    surfaceMessageHover,
+    surfaceMessageRaised,
+    surfaceMessageRaisedHover,
+    surfaceMessageHighlight,
+    surfaceSearchMatch,
+    surfaceFindMatch,
+    surfaceFindMatchActive,
+    surfaceTextSelection,
+    textOnSelection,
+    textOnFindMatch,
+    borderStandard,
+    borderMessageThread,
+    borderProminent,
+    borderFocus: primaryInk,
+    affordanceSubtle,
+    affordanceSubtleHover,
+    affordanceSubtlePressed,
+    affordanceSelected,
+    affordanceReaction,
+    affordanceMention,
+    affordanceMentionHover,
+    affordanceMessageHighlight,
+    affordanceChrome,
+    affordanceChromeHover,
+    affordanceFloatingControl,
+    affordanceFloatingControlHover,
+    affordanceFloatingControlPressed,
+    textStandard,
+    textSubtle,
+    textMetadata,
+    textQuietControl,
+    textUnavailable,
+    textDisabled,
+    textDanger,
+    textCallLeave,
+    textWarning,
+    textSuccess,
+    textSearchMatch,
+    textCategoricalPurple,
+    textCategoricalBlue,
+    textCategoricalGreen,
+    textCategoricalAmber,
+    textInverse,
+    scrollbarThumb: borderProminent,
+    scrollbarThumbQuiet: borderStandard,
+    primaryInk,
+    isDarkSurface,
   };
 }

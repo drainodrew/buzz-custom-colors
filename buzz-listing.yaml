@@ -5,9 +5,10 @@ description: |
   their own.
 
   Custom colors lets you choose separate Light and Dark palettes for Buzz's
-  background, accent, and five individual highlight areas (selected row,
-  your messages, Send button, links and mentions, and unread dots and
-  counts). Changes apply live as you pick or drag, with no Save step.
+  background, conversation area (channels, DMs, and replies), accent, and five
+  individual highlight areas (selected row, your messages, Send button, links
+  and mentions, and unread dots and counts). Changes apply live as you pick or
+  drag, with no Save step.
 
   Body text automatically switches between black and white so every surface
   stays readable, and highlights that blend into the background show a

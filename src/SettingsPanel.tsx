@@ -16,6 +16,7 @@ import {
 import {
   ACCENT_PRESETS,
   BACKGROUND_PRESETS,
+  CONVERSATION_PRESETS,
   HIGHLIGHTS,
   type HighlightKey,
 } from "./tokens";
@@ -24,6 +25,7 @@ type BuzzReact = Context["react"];
 
 type PickerTarget =
   | { kind: "background" }
+  | { kind: "conversation" }
   | { kind: "accent" }
   | { kind: "highlight"; key: HighlightKey };
 
@@ -78,6 +80,7 @@ export function createSettingsPanel(
     } | null>(null);
 
     const bgSwatchesRef = React.useRef<(HTMLButtonElement | null)[]>([]);
+    const convSwatchesRef = React.useRef<(HTMLButtonElement | null)[]>([]);
     const accentSwatchesRef = React.useRef<(HTMLButtonElement | null)[]>([]);
     const highlightButtonsRef = React.useRef<
       Partial<Record<HighlightKey, HTMLButtonElement | null>>
@@ -98,6 +101,7 @@ export function createSettingsPanel(
     }, []);
 
     const bgPresets = BACKGROUND_PRESETS[editMode];
+    const convPresets = CONVERSATION_PRESETS[editMode];
     const accentPresets = ACCENT_PRESETS[editMode];
     const hostAccentHex = deps.getHostAccentHex(editMode);
     const resolved = resolveModePreview(palette, editMode, hostAccentHex);
@@ -106,6 +110,12 @@ export function createSettingsPanel(
       palette.background !== null &&
       !bgPresets.some(
         (preset) => preset.hex?.toUpperCase() === palette.background?.toUpperCase(),
+      );
+    const convIsCustom =
+      palette.conversation !== null &&
+      !convPresets.some(
+        (preset) =>
+          preset.hex?.toUpperCase() === palette.conversation?.toUpperCase(),
       );
     const accentIsCustom =
       palette.accent !== null &&
@@ -121,6 +131,17 @@ export function createSettingsPanel(
             p.hex === null
               ? palette.background === null
               : p.hex.toUpperCase() === palette.background?.toUpperCase(),
+          ),
+        );
+
+    const activeConvIndex = convIsCustom
+      ? convPresets.length
+      : Math.max(
+          0,
+          convPresets.findIndex((p) =>
+            p.hex === null
+              ? palette.conversation === null
+              : p.hex.toUpperCase() === palette.conversation?.toUpperCase(),
           ),
         );
 
@@ -234,6 +255,11 @@ export function createSettingsPanel(
       pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} background color`;
       pickerOnChange = (hex, commit) =>
         deps.store.setBackground(editMode, hex, commit);
+    } else if (pickerTarget?.kind === "conversation") {
+      pickerValue = palette.conversation ?? resolved.conversationSurface;
+      pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} conversation color`;
+      pickerOnChange = (hex, commit) =>
+        deps.store.setConversation(editMode, hex, commit);
     } else if (pickerTarget?.kind === "accent") {
       pickerValue = palette.accent ?? resolved.accentHex;
       pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} accent color`;
@@ -247,7 +273,9 @@ export function createSettingsPanel(
       const currentOverride = palette.highlights[def.key];
       pickerValue =
         currentOverride ??
-        (def.key === "links" ? resolved.linkColor : resolved.accentHex);
+        (def.key === "links"
+          ? resolved.conversationLinkColor
+          : resolved.accentHex);
       pickerLabel = `${def.label} color`;
       pickerSurfaceForWarning = {
         surfaces: getHighlightCheckSurfaces(def.key, resolved),
@@ -422,6 +450,122 @@ export function createSettingsPanel(
               </div>
             </div>
 
+            {/* Conversation row */}
+            <div className="bcc-section">
+              <div>
+                <h3 className="bcc-section-label">Conversation</h3>
+                <p className="bcc-section-hint">
+                  Behind messages in channels, DMs and replies.
+                </p>
+              </div>
+              <div
+                className="bcc-swatch-row"
+                role="radiogroup"
+                aria-label={`${editMode === "dark" ? "Dark" : "Light"} conversation color`}
+              >
+                {convPresets.map((preset, idx) => {
+                  const checked = activeConvIndex === idx;
+                  const swatchFill =
+                    preset.hex === null ? resolved.surfacePanel : preset.previewHex;
+                  return (
+                    <button
+                      key={preset.id}
+                      ref={(el) => {
+                        convSwatchesRef.current[idx] = el;
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={checked}
+                      aria-label={
+                        preset.hex === null
+                          ? `Same as background (${resolved.surfacePanel})`
+                          : `${preset.label} conversation (${preset.hex})`
+                      }
+                      title={preset.label}
+                      tabIndex={checked ? 0 : -1}
+                      className="bcc-swatch"
+                      onClick={() => {
+                        deps.store.setConversation(editMode, preset.hex);
+                        setPickerTarget(null);
+                      }}
+                      onKeyDown={(event) =>
+                        handleSwatchRadioKeyDown(
+                          event,
+                          idx,
+                          convPresets.length + 1,
+                          convSwatchesRef,
+                          (nextIdx) => {
+                            if (nextIdx < convPresets.length) {
+                              deps.store.setConversation(
+                                editMode,
+                                convPresets[nextIdx].hex,
+                              );
+                            }
+                          },
+                        )
+                      }
+                    >
+                      <span
+                        className="bcc-swatch-inner"
+                        style={{ backgroundColor: swatchFill }}
+                      />
+                    </button>
+                  );
+                })}
+
+                <button
+                  ref={(el) => {
+                    convSwatchesRef.current[convPresets.length] = el;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={convIsCustom}
+                  aria-label={
+                    convIsCustom && palette.conversation
+                      ? `Custom conversation color ${palette.conversation}, open color picker`
+                      : "Choose custom conversation color"
+                  }
+                  title={
+                    convIsCustom && palette.conversation
+                      ? `Custom (${palette.conversation})`
+                      : "Choose any conversation color"
+                  }
+                  tabIndex={convIsCustom ? 0 : -1}
+                  className={
+                    convIsCustom ? "bcc-swatch" : "bcc-swatch bcc-swatch-plus"
+                  }
+                  onClick={(event) =>
+                    openPicker({ kind: "conversation" }, event.currentTarget)
+                  }
+                  onKeyDown={(event) =>
+                    handleSwatchRadioKeyDown(
+                      event,
+                      convPresets.length,
+                      convPresets.length + 1,
+                      convSwatchesRef,
+                      (nextIdx) => {
+                        if (nextIdx < convPresets.length) {
+                          deps.store.setConversation(
+                            editMode,
+                            convPresets[nextIdx].hex,
+                          );
+                        }
+                      },
+                    )
+                  }
+                >
+                  {convIsCustom && palette.conversation ? (
+                    <span
+                      className="bcc-swatch-inner"
+                      style={{ backgroundColor: palette.conversation }}
+                    />
+                  ) : (
+                    <span aria-hidden="true">+</span>
+                  )}
+                </button>
+              </div>
+            </div>
+
             {/* Accent row */}
             <div className="bcc-section">
               <div>
@@ -536,8 +680,11 @@ export function createSettingsPanel(
               {resolved.accentWarning && (
                 <div className="bcc-warning-banner" role="status">
                   <span>
-                    Hard to see on this background (
-                    {formatContrast(resolved.accentWarning.ratio)}).
+                    {resolved.hasCustomConversation &&
+                    resolved.accentWarning.surfaceHex !== resolved.bgApp
+                      ? "Hard to see on this conversation"
+                      : "Hard to see on this background"}{" "}
+                    ({formatContrast(resolved.accentWarning.ratio)}).
                   </span>
                   <button
                     type="button"
@@ -609,9 +756,13 @@ export function createSettingsPanel(
                     const effectiveHex =
                       customHex ??
                       (def.key === "links"
-                        ? resolved.linkColor
+                        ? resolved.conversationLinkColor
                         : resolved.accentHex);
                     const warning = resolved.warnings[def.key];
+                    const isConversationRole =
+                      def.key === "ownMessages" ||
+                      def.key === "sendButton" ||
+                      def.key === "links";
 
                     return (
                       <div key={def.key} className="bcc-highlight-item">
@@ -653,8 +804,10 @@ export function createSettingsPanel(
                         {warning && (
                           <div className="bcc-warning-banner" role="status">
                             <span>
-                              Hard to see on this background (
-                              {formatContrast(warning.ratio)}).
+                              {resolved.hasCustomConversation && isConversationRole
+                                ? "Hard to see on this conversation"
+                                : "Hard to see on this background"}{" "}
+                              ({formatContrast(warning.ratio)}).
                             </span>
                             <button
                               type="button"
