@@ -306,6 +306,15 @@ export interface AccentContrastWarning {
   surfaceHex: string;
   currentHex: string;
   suggestedHex: string;
+  /**
+   * "accent": a single clearer accent shade reaches >= 3:1 on every accent-following surface.
+   * "highlights": background and conversation are incompatible for one shared accent color,
+   * so the one-click fix adjusts only the affected accent-following highlights individually
+   * while preserving the user's accent and any explicit highlight overrides.
+   */
+  fixMode: "accent" | "highlights";
+  /** Per-highlight clearer shades for affectedKeys when fixMode === "highlights". */
+  suggestedHighlights: Partial<Record<HighlightKey, string>>;
   affectedKeys: readonly HighlightKey[];
 }
 
@@ -338,6 +347,13 @@ export interface ResolvedModePreview {
   accentWarning: AccentContrastWarning | null;
   warnings: Partial<Record<HighlightKey, HighlightContrastWarning>>;
 }
+
+const ACCENT_FILL_HIGHLIGHT_KEYS = [
+  "selectedRow",
+  "ownMessages",
+  "sendButton",
+  "unreadBadges",
+] as const satisfies readonly HighlightKey[];
 
 /**
  * Returns the exact set of surfaces a highlight role is evaluated against,
@@ -375,21 +391,31 @@ export function getHighlightCheckSurfaces(
 
 /**
  * Returns the surfaces evaluated for an accent color (covering the fill
- * highlights that follow the accent: selected row, own bubble, Send, unread badge).
+ * highlights that currently follow the accent). When `palette` is omitted,
+ * returns all fill surfaces across window and conversation.
  */
 export function getAccentCheckSurfaces(
   resolved: Pick<
     ResolvedModePreview,
-    "bgApp" | "conversationSurface" | "conversationComposer"
+    | "bgApp"
+    | "surfacePanel"
+    | "surfaceComposer"
+    | "surfaceMessage"
+    | "hasCustomConversation"
+    | "conversationSurface"
+    | "conversationComposer"
+    | "conversationMessage"
   >,
+  palette?: Pick<ModePalette, "highlights">,
 ): readonly string[] {
+  const keys = palette
+    ? ACCENT_FILL_HIGHLIGHT_KEYS.filter((k) => palette.highlights[k] === null)
+    : ACCENT_FILL_HIGHLIGHT_KEYS;
   const out: string[] = [];
-  for (const s of [
-    resolved.bgApp,
-    resolved.conversationSurface,
-    resolved.conversationComposer,
-  ]) {
-    if (!out.includes(s)) out.push(s);
+  for (const key of keys) {
+    for (const s of getHighlightCheckSurfaces(key, resolved)) {
+      if (!out.includes(s)) out.push(s);
+    }
   }
   return out;
 }
@@ -525,9 +551,9 @@ export function resolveModePreview(
 
   // Accent-level warning (visible even when Highlights is collapsed): triggers
   // whenever any fill highlight currently following the accent falls below 3:1.
-  const accentFollowingFillKeys = (
-    ["selectedRow", "ownMessages", "sendButton", "unreadBadges"] as const
-  ).filter((key) => palette.highlights[key] === null);
+  const accentFollowingFillKeys = ACCENT_FILL_HIGHLIGHT_KEYS.filter(
+    (key) => palette.highlights[key] === null,
+  );
 
   let accentWarning: AccentContrastWarning | null = null;
   const affectedFollowing = accentFollowingFillKeys.filter((k) => warnings[k] !== undefined);
@@ -546,12 +572,31 @@ export function resolveModePreview(
       }
     }
     if (worstRatio < 3.0) {
+      const singleSuggested = suggestClearerShadeMulti(
+        accentHex,
+        surfacesToClear,
+        3.5,
+        3.0,
+      );
+      const singleMinRatio = Math.min(
+        ...surfacesToClear.map((s) => contrastRatio(singleSuggested, s)),
+      );
+      const canFixWithSingleAccent = singleMinRatio >= 3.0;
+      const suggestedHighlights: Partial<Record<HighlightKey, string>> = {};
+      if (!canFixWithSingleAccent) {
+        for (const key of affectedFollowing) {
+          const w = warnings[key];
+          if (w) suggestedHighlights[key] = w.suggestedHex;
+        }
+      }
       accentWarning = {
         ratio: worstRatio,
         minRatio: 3.0,
         surfaceHex: worstSurface,
         currentHex: accentHex,
-        suggestedHex: suggestClearerShadeMulti(accentHex, surfacesToClear, 3.5),
+        suggestedHex: singleSuggested,
+        fixMode: canFixWithSingleAccent ? "accent" : "highlights",
+        suggestedHighlights,
         affectedKeys: affectedFollowing,
       };
     }
@@ -588,6 +633,36 @@ export function resolveModePreview(
   };
 }
 
+/**
+ * Applies an AccentContrastWarning one-click fix to a ModePalette.
+ * - When `warning.fixMode === "accent"`, updates the mode's accent color.
+ * - When `warning.fixMode === "highlights"` (incompatible backgrounds), adjusts only
+ *   the affected accent-following highlights individually and preserves the accent
+ *   plus every explicit highlight override.
+ */
+export function applyAccentContrastFix(
+  palette: ModePalette,
+  warning: AccentContrastWarning,
+): ModePalette {
+  if (warning.fixMode === "highlights") {
+    const nextHighlights = { ...palette.highlights };
+    for (const key of warning.affectedKeys) {
+      const suggested = warning.suggestedHighlights[key];
+      if (nextHighlights[key] === null && suggested) {
+        nextHighlights[key] = normalizeHexOrNull(suggested);
+      }
+    }
+    return {
+      ...palette,
+      highlights: nextHighlights,
+    };
+  }
+  return {
+    ...palette,
+    accent: normalizeHexOrNull(warning.suggestedHex),
+  };
+}
+
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -607,6 +682,7 @@ export interface CustomColorsStore {
     hex: string | null,
     recordRecent?: boolean,
   ): void;
+  applyAccentFix(mode: ColorMode, warning: AccentContrastWarning): void;
   recordRecent(hex: string): void;
   resetHighlightsToAccent(mode: ColorMode): void;
   replaceAll(next: CustomColorsConfig): void;
@@ -711,6 +787,25 @@ export function createCustomColorsStore(storage?: StorageLike | null): CustomCol
         }),
         record && norm ? norm : null,
       );
+    },
+    applyAccentFix: (mode, warning) => {
+      const nextPalette = applyAccentContrastFix(state[mode], warning);
+      let nextRecent = state.recent;
+      if (warning.fixMode === "highlights") {
+        for (const key of warning.affectedKeys) {
+          const applied = nextPalette.highlights[key];
+          if (applied && state[mode].highlights[key] === null) {
+            nextRecent = addRecentColor(nextRecent, applied);
+          }
+        }
+      } else if (nextPalette.accent) {
+        nextRecent = addRecentColor(nextRecent, nextPalette.accent);
+      }
+      persist({
+        ...state,
+        [mode]: nextPalette,
+        recent: nextRecent,
+      });
     },
     recordRecent: (hex) => {
       const norm = normalizeHexOrNull(hex);

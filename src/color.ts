@@ -405,31 +405,33 @@ export function deriveReadableLinkColor(
 
 /**
  * Given a highlight color that is too close to its surface(s), returns a clearer
- * shade in the same OKLCH hue with contrast >= targetRatio against every surface.
+ * shade in the same OKLCH hue with contrast >= targetRatio against every surface
+ * (falling back to >= minRatio when targetRatio cannot be met simultaneously).
  */
 export function suggestClearerShadeMulti(
   highlightHex: string,
   surfaces: readonly string[],
   targetRatio: number,
+  minRatio = targetRatio,
 ): string {
   const list = surfaces.length > 0 ? surfaces : [WHITE];
-  const allPass = (cand: string) =>
-    list.every((s) => contrastRatio(cand, s) >= targetRatio);
-  if (allPass(highlightHex)) return highlightHex.toUpperCase();
+  const minContrastFor = (cand: string) =>
+    Math.min(...list.map((s) => contrastRatio(cand, s)));
+  if (minContrastFor(highlightHex) >= targetRatio) return highlightHex.toUpperCase();
 
   const base = hexToOklch(highlightHex);
   const surfaceOklch = hexToOklch(list[0]);
   const primaryInk = bestInk(list[0]);
   const preferLighter = primaryInk === WHITE;
 
-  const searchDirection = (lighter: boolean): string | null => {
+  const searchDirection = (lighter: boolean, threshold: number): string | null => {
     let lo = lighter ? Math.max(base.l, surfaceOklch.l) : 0;
     let hi = lighter ? 1 : Math.min(base.l, surfaceOklch.l);
     let best: string | null = null;
     for (let i = 0; i < 20; i++) {
       const mid = (lo + hi) / 2;
       const cand = oklchToHex({ l: mid, c: base.c, h: base.h });
-      if (allPass(cand)) {
+      if (minContrastFor(cand) >= threshold) {
         best = cand;
         if (lighter) hi = mid;
         else lo = mid;
@@ -441,20 +443,15 @@ export function suggestClearerShadeMulti(
     return best;
   };
 
-  const first = searchDirection(preferLighter);
-  if (first) return first;
-  const second = searchDirection(!preferLighter);
-  if (second) return second;
-
   // When surfaces span opposite polarities (e.g., light sidebar + dark conversation),
-  // passing colors form a mid-tone interval rather than a monotonic ray.
-  const scanGrid = (chroma: number): string | null => {
+  // passing colors form a mid-tone interval or endpoint rather than a monotonic ray.
+  const scanGrid = (chroma: number, threshold: number): string | null => {
     let bestHex: string | null = null;
     let bestDist = Infinity;
-    for (let i = 1; i < 96; i++) {
+    for (let i = 0; i <= 96; i++) {
       const l = i / 96;
       const cand = oklchToHex({ l, c: chroma, h: base.h });
-      if (allPass(cand)) {
+      if (minContrastFor(cand) >= threshold) {
         const dist = Math.abs(l - base.l);
         if (dist < bestDist) {
           bestDist = dist;
@@ -465,24 +462,40 @@ export function suggestClearerShadeMulti(
     return bestHex;
   };
 
-  for (const chroma of [base.c, Math.min(base.c, 0.14), 0]) {
-    const found = scanGrid(chroma);
-    if (found) return found;
+  const findForThreshold = (threshold: number): string | null => {
+    const first = searchDirection(preferLighter, threshold);
+    if (first) return first;
+    const second = searchDirection(!preferLighter, threshold);
+    if (second) return second;
+
+    for (const chroma of [base.c, Math.min(base.c, 0.14), 0]) {
+      const found = scanGrid(chroma, threshold);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const atTarget = findForThreshold(targetRatio);
+  if (atTarget) return atTarget;
+
+  if (minRatio < targetRatio) {
+    const atMin = findForThreshold(minRatio);
+    if (atMin) return atMin;
   }
 
-  // Fallback: maximize the worst-case contrast across all surfaces.
+  // Fallback: maximize the worst-case contrast across all surfaces (including #000000 and #FFFFFF).
   let fallbackHex: string = deriveReadableColoredInk(
     highlightHex,
     list,
     primaryInk,
     targetRatio,
   );
-  let bestMinRatio = Math.min(...list.map((s) => contrastRatio(fallbackHex, s)));
-  for (let i = 1; i < 96; i++) {
+  let bestMinRatio = minContrastFor(fallbackHex);
+  for (let i = 0; i <= 96; i++) {
     const l = i / 96;
-    for (const chroma of [base.c, 0]) {
+    for (const chroma of [base.c, Math.min(base.c, 0.14), 0]) {
       const cand = oklchToHex({ l, c: chroma, h: base.h });
-      const minR = Math.min(...list.map((s) => contrastRatio(cand, s)));
+      const minR = minContrastFor(cand);
       if (minR > bestMinRatio) {
         bestMinRatio = minR;
         fallbackHex = cand;

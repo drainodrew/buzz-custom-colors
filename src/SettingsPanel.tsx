@@ -264,7 +264,7 @@ export function createSettingsPanel(
       pickerValue = palette.accent ?? resolved.accentHex;
       pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} accent color`;
       pickerSurfaceForWarning = {
-        surfaces: getAccentCheckSurfaces(resolved),
+        surfaces: getAccentCheckSurfaces(resolved, palette),
         minContrast: 3.0,
       };
       pickerOnChange = (hex, commit) => deps.store.setAccent(editMode, hex, commit);
@@ -680,27 +680,45 @@ export function createSettingsPanel(
               {resolved.accentWarning && (
                 <div className="bcc-warning-banner" role="status">
                   <span>
-                    {resolved.hasCustomConversation &&
-                    resolved.accentWarning.surfaceHex !== resolved.bgApp
-                      ? "Hard to see on this conversation"
-                      : "Hard to see on this background"}{" "}
+                    {resolved.accentWarning.fixMode === "highlights"
+                      ? "One accent can’t stay readable on both backgrounds"
+                      : resolved.hasCustomConversation &&
+                          resolved.accentWarning.surfaceHex !== resolved.bgApp
+                        ? "Hard to see on this conversation"
+                        : "Hard to see on this background"}{" "}
                     ({formatContrast(resolved.accentWarning.ratio)}).
                   </span>
                   <button
                     type="button"
                     className="bcc-fix-btn"
                     onClick={() => {
-                      const suggested = resolved.accentWarning!.suggestedHex;
-                      deps.store.setAccent(editMode, suggested, true);
-                      setStatus({
-                        text: `Updated accent to ${suggested} for clearer contrast.`,
-                        isError: false,
-                      });
+                      const warning = resolved.accentWarning!;
+                      deps.store.applyAccentFix(editMode, warning);
+                      if (warning.fixMode === "highlights") {
+                        setHighlightsOpen(true);
+                        const labels = warning.affectedKeys
+                          .map((k) =>
+                            HIGHLIGHTS.find((h) => h.key === k)?.label.toLowerCase(),
+                          )
+                          .filter(Boolean)
+                          .join(", ");
+                        setStatus({
+                          text: `Adjusted ${labels} for clearer contrast while keeping your other colors.`,
+                          isError: false,
+                        });
+                      } else {
+                        setStatus({
+                          text: `Updated accent to ${warning.suggestedHex} for clearer contrast.`,
+                          isError: false,
+                        });
+                      }
                       const customBtn = accentSwatchesRef.current[accentPresets.length];
                       customBtn?.focus();
                     }}
                   >
-                    Use a clearer shade
+                    {resolved.accentWarning.fixMode === "highlights"
+                      ? "Adjust affected highlights"
+                      : "Use a clearer shade"}
                   </button>
                 </div>
               )}

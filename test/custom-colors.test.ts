@@ -15,6 +15,7 @@ import {
   type ColorMode,
 } from "../src/color.ts";
 import {
+  applyAccentContrastFix,
   createCustomColorsStore,
   createDefaultConfig,
   getAccentCheckSurfaces,
@@ -1670,3 +1671,149 @@ test("AC18: Copy/Paste carries Conversation, Reset+Undo restores it, and disabli
     else (globalThis as Record<string, unknown>).document = prevDocument;
   }
 });
+
+// Regression: incompatible Background + Conversation surfaces cannot share one >=3:1 accent.
+// One-click fix must adjust only the affected accent-following highlights while preserving explicit overrides.
+test("AC15 regression: incompatible backgrounds fix affected highlights individually while preserving explicit overrides", () => {
+  // 1. Exact Buzzy reproduction: Dark mode Background #CDFDED, Conversation #5C08CF, Accent #B665FC
+  const storage = createMemoryStorage();
+  const store = createCustomColorsStore(storage);
+  store.setBackground("dark", "#CDFDED");
+  store.setConversation("dark", "#5C08CF");
+  store.setAccent("dark", "#B665FC");
+
+  const initial = resolveModePreview(store.snapshot().dark, "dark");
+  assert.ok(initial.accentWarning, "Expected accentWarning for Dark #CDFDED / #5C08CF / #B665FC");
+  assert.equal(initial.accentWarning.fixMode, "highlights");
+  assert.deepEqual(initial.accentWarning.affectedKeys, ["ownMessages", "sendButton"]);
+  assert.ok(initial.accentWarning.suggestedHighlights.ownMessages);
+  assert.ok(initial.accentWarning.suggestedHighlights.sendButton);
+  assert.equal(initial.accentWarning.suggestedHighlights.selectedRow, undefined);
+  assert.equal(initial.accentWarning.suggestedHighlights.unreadBadges, undefined);
+
+  // Applying one-click fix via store clears accentWarning and all warnings while leaving sidebar following accent
+  store.applyAccentFix("dark", initial.accentWarning);
+  const fixedPalette = store.snapshot().dark;
+  assert.equal(fixedPalette.accent, "#B665FC", "User accent should be preserved");
+  assert.equal(fixedPalette.highlights.selectedRow, null, "Unaffected selectedRow keeps following accent");
+  assert.equal(fixedPalette.highlights.unreadBadges, null, "Unaffected unreadBadges keeps following accent");
+  assert.equal(fixedPalette.highlights.links, null, "Links keeps following accent");
+  assert.ok(fixedPalette.highlights.ownMessages, "ownMessages receives clearer shade");
+  assert.ok(fixedPalette.highlights.sendButton, "sendButton receives clearer shade");
+
+  const afterFix = resolveModePreview(fixedPalette, "dark");
+  assert.equal(afterFix.accentWarning, null, "accentWarning must clear after one-click fix");
+  assert.equal(Object.keys(afterFix.warnings).length, 0, "All fill warnings must clear");
+  // Accent picker check surfaces now reflect only remaining accent-following highlights (sidebar #CDFDED)
+  const remainingSurfaces = getAccentCheckSurfaces(afterFix, fixedPalette);
+  assert.deepEqual(remainingSurfaces, ["#CDFDED"]);
+  assert.ok(contrastRatio(fixedPalette.accent!, remainingSurfaces[0]) >= 3.0);
+
+  // 2. Explicit overrides (both passing and failing) are never overwritten by applyAccentFix
+  const withOverrides = createDefaultConfig().dark;
+  withOverrides.background = "#CDFDED";
+  withOverrides.conversation = "#5C08CF";
+  withOverrides.accent = "#B665FC";
+  withOverrides.highlights.selectedRow = "#CCFFEE"; // explicit low-contrast override -> must stay untouched
+  withOverrides.highlights.ownMessages = "#FFFFFF"; // explicit passing override -> must stay untouched
+  withOverrides.highlights.links = "#111111"; // explicit override -> must stay untouched
+
+  const rOverrides = resolveModePreview(withOverrides, "dark");
+  assert.ok(rOverrides.accentWarning);
+  assert.equal(rOverrides.accentWarning.fixMode, "highlights");
+  assert.deepEqual(rOverrides.accentWarning.affectedKeys, ["sendButton"]);
+
+  const fixedOverrides = applyAccentContrastFix(withOverrides, rOverrides.accentWarning);
+  assert.equal(fixedOverrides.highlights.selectedRow, "#CCFFEE", "Explicit selectedRow override preserved");
+  assert.equal(fixedOverrides.highlights.ownMessages, "#FFFFFF", "Explicit ownMessages override preserved");
+  assert.equal(fixedOverrides.highlights.links, "#111111", "Explicit links override preserved");
+  assert.equal(fixedOverrides.highlights.unreadBadges, null, "Passing unreadBadges still follows accent");
+  assert.ok(fixedOverrides.highlights.sendButton, "Failing sendButton adjusted");
+
+  const rOverridesAfter = resolveModePreview(fixedOverrides, "dark");
+  assert.equal(rOverridesAfter.accentWarning, null, "accentWarning clears while explicit selectedRow warning stays independent");
+  assert.ok(rOverridesAfter.warnings.selectedRow, "Explicit low-contrast selectedRow keeps its own warning");
+  assert.equal(rOverridesAfter.warnings.sendButton, undefined);
+
+  // 3. When explicit overrides remove conflicting sidebar surfaces, single accent fix works again
+  const convOnly = createDefaultConfig().dark;
+  convOnly.background = "#CDFDED";
+  convOnly.conversation = "#5C08CF";
+  convOnly.accent = "#B665FC";
+  convOnly.highlights.selectedRow = "#123456";
+  convOnly.highlights.unreadBadges = "#123456";
+
+  const rConvOnly = resolveModePreview(convOnly, "dark");
+  assert.ok(rConvOnly.accentWarning);
+  assert.equal(rConvOnly.accentWarning.fixMode, "accent");
+  const fixedConvOnly = applyAccentContrastFix(convOnly, rConvOnly.accentWarning);
+  assert.equal(fixedConvOnly.highlights.selectedRow, "#123456");
+  assert.equal(fixedConvOnly.highlights.unreadBadges, "#123456");
+  assert.equal(fixedConvOnly.highlights.ownMessages, null);
+  assert.equal(fixedConvOnly.highlights.sendButton, null);
+  assert.equal(resolveModePreview(fixedConvOnly, "dark").accentWarning, null);
+
+  // 4. Endpoint-solvable single-accent combinations still use a single accent shade (including #FFFFFF / #000000)
+  for (const [mode, bg, conv, acc] of [
+    ["dark", "#F5680D", "#35074E", "#53BC06"],
+    ["light", "#22A3AE", "#722B85", "#551E8D"],
+    ["light", "#ED55DD", "#4A235F", "#103736"],
+  ] as const) {
+    const pal = createDefaultConfig()[mode];
+    pal.background = bg;
+    pal.conversation = conv;
+    pal.accent = acc;
+    const res = resolveModePreview(pal, mode);
+    assert.ok(res.accentWarning);
+    assert.equal(
+      res.accentWarning.fixMode,
+      "accent",
+      `Expected single-accent fix for ${mode} ${bg}/${conv}/${acc}`,
+    );
+    const fixed = applyAccentContrastFix(pal, res.accentWarning);
+    assert.equal(resolveModePreview(fixed, mode).accentWarning, null);
+  }
+
+  // 5. Buzzy's deterministic 1,000-palette sweep (seed 653): 0 persistent accent or highlight warnings after one-click fix
+  let seed = 653;
+  const nextHex = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return `#${(seed >>> 8).toString(16).padStart(6, "0").toUpperCase()}`;
+  };
+  let totalAccentFixes = 0;
+  let totalHighlightFallbackFixes = 0;
+  for (let i = 0; i < 1000; i++) {
+    const conv = nextHex();
+    const accent = nextHex();
+    const background = nextHex();
+    const mode: ColorMode = i % 2 ? "light" : "dark";
+    const pal = {
+      ...createDefaultConfig()[mode],
+      background,
+      conversation: conv,
+      accent,
+    };
+    const res = resolveModePreview(pal, mode);
+    if (res.accentWarning) {
+      totalAccentFixes++;
+      if (res.accentWarning.fixMode === "highlights") totalHighlightFallbackFixes++;
+      const fixedPal = applyAccentContrastFix(pal, res.accentWarning);
+      const after = resolveModePreview(fixedPal, mode);
+      assert.equal(
+        after.accentWarning,
+        null,
+        `Case ${i} (${mode} bg=${background} conv=${conv} acc=${accent}): accentWarning persisted after ${res.accentWarning.fixMode} fix`,
+      );
+      for (const k of HIGHLIGHT_KEYS) {
+        assert.equal(
+          after.warnings[k],
+          undefined,
+          `Case ${i} (${mode} bg=${background} conv=${conv} acc=${accent}): highlight warning ${k} persisted`,
+        );
+      }
+    }
+  }
+  assert.ok(totalAccentFixes > 500, `Expected substantial sweep coverage, got ${totalAccentFixes}`);
+  assert.ok(totalHighlightFallbackFixes > 50, `Expected incompatible cases covered, got ${totalHighlightFallbackFixes}`);
+});
+

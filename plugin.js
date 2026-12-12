@@ -343,17 +343,18 @@ function deriveReadableLinkColor(accentHex, surfaces, minRatio = 4.55) {
 }
 /**
 * Given a highlight color that is too close to its surface(s), returns a clearer
-* shade in the same OKLCH hue with contrast >= targetRatio against every surface.
+* shade in the same OKLCH hue with contrast >= targetRatio against every surface
+* (falling back to >= minRatio when targetRatio cannot be met simultaneously).
 */
-function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio) {
+function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio, minRatio = targetRatio) {
 	const list = surfaces.length > 0 ? surfaces : [WHITE];
-	const allPass = (cand) => list.every((s) => contrastRatio(cand, s) >= targetRatio);
-	if (allPass(highlightHex)) return highlightHex.toUpperCase();
+	const minContrastFor = (cand) => Math.min(...list.map((s) => contrastRatio(cand, s)));
+	if (minContrastFor(highlightHex) >= targetRatio) return highlightHex.toUpperCase();
 	const base = hexToOklch(highlightHex);
 	const surfaceOklch = hexToOklch(list[0]);
 	const primaryInk = bestInk(list[0]);
 	const preferLighter = primaryInk === WHITE;
-	const searchDirection = (lighter) => {
+	const searchDirection = (lighter, threshold) => {
 		let lo = lighter ? Math.max(base.l, surfaceOklch.l) : 0;
 		let hi = lighter ? 1 : Math.min(base.l, surfaceOklch.l);
 		let best = null;
@@ -364,7 +365,7 @@ function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio) {
 				c: base.c,
 				h: base.h
 			});
-			if (allPass(cand)) {
+			if (minContrastFor(cand) >= threshold) {
 				best = cand;
 				if (lighter) hi = mid;
 				else lo = mid;
@@ -373,21 +374,17 @@ function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio) {
 		}
 		return best;
 	};
-	const first = searchDirection(preferLighter);
-	if (first) return first;
-	const second = searchDirection(!preferLighter);
-	if (second) return second;
-	const scanGrid = (chroma) => {
+	const scanGrid = (chroma, threshold) => {
 		let bestHex = null;
 		let bestDist = Infinity;
-		for (let i = 1; i < 96; i++) {
+		for (let i = 0; i <= 96; i++) {
 			const l = i / 96;
 			const cand = oklchToHex({
 				l,
 				c: chroma,
 				h: base.h
 			});
-			if (allPass(cand)) {
+			if (minContrastFor(cand) >= threshold) {
 				const dist = Math.abs(l - base.l);
 				if (dist < bestDist) {
 					bestDist = dist;
@@ -397,25 +394,42 @@ function suggestClearerShadeMulti(highlightHex, surfaces, targetRatio) {
 		}
 		return bestHex;
 	};
-	for (const chroma of [
-		base.c,
-		Math.min(base.c, .14),
-		0
-	]) {
-		const found = scanGrid(chroma);
-		if (found) return found;
+	const findForThreshold = (threshold) => {
+		const first = searchDirection(preferLighter, threshold);
+		if (first) return first;
+		const second = searchDirection(!preferLighter, threshold);
+		if (second) return second;
+		for (const chroma of [
+			base.c,
+			Math.min(base.c, .14),
+			0
+		]) {
+			const found = scanGrid(chroma, threshold);
+			if (found) return found;
+		}
+		return null;
+	};
+	const atTarget = findForThreshold(targetRatio);
+	if (atTarget) return atTarget;
+	if (minRatio < targetRatio) {
+		const atMin = findForThreshold(minRatio);
+		if (atMin) return atMin;
 	}
 	let fallbackHex = deriveReadableColoredInk(highlightHex, list, primaryInk, targetRatio);
-	let bestMinRatio = Math.min(...list.map((s) => contrastRatio(fallbackHex, s)));
-	for (let i = 1; i < 96; i++) {
+	let bestMinRatio = minContrastFor(fallbackHex);
+	for (let i = 0; i <= 96; i++) {
 		const l = i / 96;
-		for (const chroma of [base.c, 0]) {
+		for (const chroma of [
+			base.c,
+			Math.min(base.c, .14),
+			0
+		]) {
 			const cand = oklchToHex({
 				l,
 				c: chroma,
 				h: base.h
 			});
-			const minR = Math.min(...list.map((s) => contrastRatio(cand, s)));
+			const minR = minContrastFor(cand);
 			if (minR > bestMinRatio) {
 				bestMinRatio = minR;
 				fallbackHex = cand;
@@ -1937,6 +1951,12 @@ function parseCopiedColors(rawText, existingRecent = []) {
 		}
 	};
 }
+var ACCENT_FILL_HIGHLIGHT_KEYS = [
+	"selectedRow",
+	"ownMessages",
+	"sendButton",
+	"unreadBadges"
+];
 /**
 * Returns the exact set of surfaces a highlight role is evaluated against,
 * shared between SettingsPanel warnings and PickerPopover live contrast status.
@@ -1956,15 +1976,13 @@ function getHighlightCheckSurfaces(key, resolved) {
 }
 /**
 * Returns the surfaces evaluated for an accent color (covering the fill
-* highlights that follow the accent: selected row, own bubble, Send, unread badge).
+* highlights that currently follow the accent). When `palette` is omitted,
+* returns all fill surfaces across window and conversation.
 */
-function getAccentCheckSurfaces(resolved) {
+function getAccentCheckSurfaces(resolved, palette) {
+	const keys = palette ? ACCENT_FILL_HIGHLIGHT_KEYS.filter((k) => palette.highlights[k] === null) : ACCENT_FILL_HIGHLIGHT_KEYS;
 	const out = [];
-	for (const s of [
-		resolved.bgApp,
-		resolved.conversationSurface,
-		resolved.conversationComposer
-	]) if (!out.includes(s)) out.push(s);
+	for (const key of keys) for (const s of getHighlightCheckSurfaces(key, resolved)) if (!out.includes(s)) out.push(s);
 	return out;
 }
 /**
@@ -2054,12 +2072,7 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 			};
 		}
 	}
-	const accentFollowingFillKeys = [
-		"selectedRow",
-		"ownMessages",
-		"sendButton",
-		"unreadBadges"
-	].filter((key) => palette.highlights[key] === null);
+	const accentFollowingFillKeys = ACCENT_FILL_HIGHLIGHT_KEYS.filter((key) => palette.highlights[key] === null);
 	let accentWarning = null;
 	const affectedFollowing = accentFollowingFillKeys.filter((k) => warnings[k] !== void 0);
 	if (affectedFollowing.length > 0) {
@@ -2074,14 +2087,25 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 				worstSurface = s;
 			}
 		}
-		if (worstRatio < 3) accentWarning = {
-			ratio: worstRatio,
-			minRatio: 3,
-			surfaceHex: worstSurface,
-			currentHex: accentHex,
-			suggestedHex: suggestClearerShadeMulti(accentHex, surfacesToClear, 3.5),
-			affectedKeys: affectedFollowing
-		};
+		if (worstRatio < 3) {
+			const singleSuggested = suggestClearerShadeMulti(accentHex, surfacesToClear, 3.5, 3);
+			const canFixWithSingleAccent = Math.min(...surfacesToClear.map((s) => contrastRatio(singleSuggested, s))) >= 3;
+			const suggestedHighlights = {};
+			if (!canFixWithSingleAccent) for (const key of affectedFollowing) {
+				const w = warnings[key];
+				if (w) suggestedHighlights[key] = w.suggestedHex;
+			}
+			accentWarning = {
+				ratio: worstRatio,
+				minRatio: 3,
+				surfaceHex: worstSurface,
+				currentHex: accentHex,
+				suggestedHex: singleSuggested,
+				fixMode: canFixWithSingleAccent ? "accent" : "highlights",
+				suggestedHighlights,
+				affectedKeys: affectedFollowing
+			};
+		}
 	}
 	return {
 		bgApp,
@@ -2111,6 +2135,30 @@ function resolveModePreview(palette, mode, hostAccentHex) {
 		unreadBadgeText,
 		accentWarning,
 		warnings
+	};
+}
+/**
+* Applies an AccentContrastWarning one-click fix to a ModePalette.
+* - When `warning.fixMode === "accent"`, updates the mode's accent color.
+* - When `warning.fixMode === "highlights"` (incompatible backgrounds), adjusts only
+*   the affected accent-following highlights individually and preserves the accent
+*   plus every explicit highlight override.
+*/
+function applyAccentContrastFix(palette, warning) {
+	if (warning.fixMode === "highlights") {
+		const nextHighlights = { ...palette.highlights };
+		for (const key of warning.affectedKeys) {
+			const suggested = warning.suggestedHighlights[key];
+			if (nextHighlights[key] === null && suggested) nextHighlights[key] = normalizeHexOrNull(suggested);
+		}
+		return {
+			...palette,
+			highlights: nextHighlights
+		};
+	}
+	return {
+		...palette,
+		accent: normalizeHexOrNull(warning.suggestedHex)
 	};
 }
 function createCustomColorsStore(storage) {
@@ -2184,6 +2232,20 @@ function createCustomColorsStore(storage) {
 					[key]: norm
 				}
 			}), record && norm ? norm : null);
+		},
+		applyAccentFix: (mode, warning) => {
+			const nextPalette = applyAccentContrastFix(state[mode], warning);
+			let nextRecent = state.recent;
+			if (warning.fixMode === "highlights") for (const key of warning.affectedKeys) {
+				const applied = nextPalette.highlights[key];
+				if (applied && state[mode].highlights[key] === null) nextRecent = addRecentColor(nextRecent, applied);
+			}
+			else if (nextPalette.accent) nextRecent = addRecentColor(nextRecent, nextPalette.accent);
+			persist({
+				...state,
+				[mode]: nextPalette,
+				recent: nextRecent
+			});
 		},
 		recordRecent: (hex) => {
 			const norm = normalizeHexOrNull(hex);
@@ -2353,7 +2415,7 @@ function createSettingsPanel(React, deps) {
 			pickerValue = palette.accent ?? resolved.accentHex;
 			pickerLabel = `${editMode === "dark" ? "Dark" : "Light"} accent color`;
 			pickerSurfaceForWarning = {
-				surfaces: getAccentCheckSurfaces(resolved),
+				surfaces: getAccentCheckSurfaces(resolved, palette),
 				minContrast: 3
 			};
 			pickerOnChange = (hex, commit) => deps.store.setAccent(editMode, hex, commit);
@@ -2551,19 +2613,26 @@ function createSettingsPanel(React, deps) {
 		}) : /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "+"))), resolved.accentWarning && /* @__PURE__ */ React.createElement("div", {
 			className: "bcc-warning-banner",
 			role: "status"
-		}, /* @__PURE__ */ React.createElement("span", null, resolved.hasCustomConversation && resolved.accentWarning.surfaceHex !== resolved.bgApp ? "Hard to see on this conversation" : "Hard to see on this background", " ", "(", formatContrast(resolved.accentWarning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
+		}, /* @__PURE__ */ React.createElement("span", null, resolved.accentWarning.fixMode === "highlights" ? "One accent can’t stay readable on both backgrounds" : resolved.hasCustomConversation && resolved.accentWarning.surfaceHex !== resolved.bgApp ? "Hard to see on this conversation" : "Hard to see on this background", " ", "(", formatContrast(resolved.accentWarning.ratio), ")."), /* @__PURE__ */ React.createElement("button", {
 			type: "button",
 			className: "bcc-fix-btn",
 			onClick: () => {
-				const suggested = resolved.accentWarning.suggestedHex;
-				deps.store.setAccent(editMode, suggested, true);
-				setStatus({
-					text: `Updated accent to ${suggested} for clearer contrast.`,
+				const warning = resolved.accentWarning;
+				deps.store.applyAccentFix(editMode, warning);
+				if (warning.fixMode === "highlights") {
+					setHighlightsOpen(true);
+					const labels = warning.affectedKeys.map((k) => HIGHLIGHTS.find((h) => h.key === k)?.label.toLowerCase()).filter(Boolean).join(", ");
+					setStatus({
+						text: `Adjusted ${labels} for clearer contrast while keeping your other colors.`,
+						isError: false
+					});
+				} else setStatus({
+					text: `Updated accent to ${warning.suggestedHex} for clearer contrast.`,
 					isError: false
 				});
 				accentSwatchesRef.current[accentPresets.length]?.focus();
 			}
-		}, "Use a clearer shade"))), /* @__PURE__ */ React.createElement("div", { className: "bcc-section" }, /* @__PURE__ */ React.createElement("div", { className: "bcc-section-head" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h3", { className: "bcc-section-label" }, "Highlights"), /* @__PURE__ */ React.createElement("p", { className: "bcc-section-hint" }, highlightsOpen ? "Numbers match the preview." : "Give any of five places its own color.")), !highlightsOpen ? /* @__PURE__ */ React.createElement("button", {
+		}, resolved.accentWarning.fixMode === "highlights" ? "Adjust affected highlights" : "Use a clearer shade"))), /* @__PURE__ */ React.createElement("div", { className: "bcc-section" }, /* @__PURE__ */ React.createElement("div", { className: "bcc-section-head" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h3", { className: "bcc-section-label" }, "Highlights"), /* @__PURE__ */ React.createElement("p", { className: "bcc-section-hint" }, highlightsOpen ? "Numbers match the preview." : "Give any of five places its own color.")), !highlightsOpen ? /* @__PURE__ */ React.createElement("button", {
 			type: "button",
 			className: "bcc-pill-btn",
 			"aria-expanded": false,
